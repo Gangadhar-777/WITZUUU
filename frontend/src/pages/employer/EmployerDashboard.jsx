@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import {
   Box,
   Drawer,
@@ -38,10 +38,13 @@ import {
   FormControl,
   InputLabel,
   Select,
+  FormHelperText,
   Accordion,
   AccordionSummary,
   AccordionDetails,
   LinearProgress,
+  Tabs,
+  Tab,
 } from "@mui/material";
 import {
   Dashboard,
@@ -81,6 +84,13 @@ import {
   employerAPI,
 } from "../../api/apiService.js";
 import {
+  US_STATES,
+  getCitiesForState,
+  validateZipCode,
+  formatZipCode,
+} from "../../utils/usAddressData.js";
+import { validateAddressField } from "../../utils/addressValidation.js";
+import {
   DashboardCard,
   StatsCard,
   JobCard,
@@ -93,6 +103,31 @@ import {
 } from "../../components/StyledComponents.jsx";
 
 const drawerWidth = 280;
+
+
+
+// TabPanel Component
+function TabPanel({ children, value, index, ...other }) {
+  return (
+    <div
+      role="tabpanel"
+      hidden={value !== index}
+      id={`simple-tabpanel-${index}`}
+      aria-labelledby={`simple-tab-${index}`}
+      {...other}
+    >
+      {value === index && <Box sx={{ p: 3 }}>{children}</Box>}
+    </div>
+  );
+}
+
+// Tab Props
+function a11yProps(index) {
+  return {
+    id: `simple-tab-${index}`,
+    "aria-controls": `simple-tabpanel-${index}`,
+  };
+}
 
 // Dashboard Component
 function DashboardHome() {
@@ -112,25 +147,71 @@ function DashboardHome() {
         // Get authentication status
         roleUtils.getAuthStatus();
 
-        // Get jobs and applications data
-        const [jobsResponse, applicationsResponse] = await Promise.all([
-          jobAPI.getAllJobs(),
-          applicationAPI.listApplications(),
-        ]);
+        // Get jobs data
+        const jobsResponse = await jobAPI.getEmployerJobs();
 
-        const jobs = jobsResponse || [];
-        const applications = applicationsResponse || [];
+        // Debug logging to understand response structure
+        console.log("Jobs API Response:", jobsResponse);
+
+        // Ensure we have arrays and handle different response structures
+        let jobs = [];
+
+        // Handle jobs response - check if it's an array or has a data property
+        if (Array.isArray(jobsResponse)) {
+          jobs = jobsResponse;
+        } else if (jobsResponse && Array.isArray(jobsResponse.data)) {
+          jobs = jobsResponse.data;
+        } else if (
+          jobsResponse &&
+          jobsResponse.content &&
+          Array.isArray(jobsResponse.content)
+        ) {
+          jobs = jobsResponse.content;
+        } else {
+          console.warn(
+            "Jobs response is not in expected format:",
+            jobsResponse
+          );
+          jobs = [];
+        }
+
+        // Calculate total applications from all jobs
+        let totalApplications = 0;
+        let recentApplications = 0;
+
+        for (const job of jobs) {
+          try {
+            const jobApplications =
+              await applicationAPI.getJobApplicationsWithUserDetails(job.id);
+            if (jobApplications && Array.isArray(jobApplications)) {
+              totalApplications += jobApplications.length;
+
+              // Count recent applications (within last week)
+              const weekAgo = new Date();
+              weekAgo.setDate(weekAgo.getDate() - 7);
+
+              jobApplications.forEach((app) => {
+                const appDate = new Date(
+                  app.applicationDate || app.application?.applicationDate
+                );
+                if (appDate > weekAgo) {
+                  recentApplications++;
+                }
+              });
+            }
+          } catch (error) {
+            console.error(
+              `Failed to load applications for job ${job.id}:`,
+              error
+            );
+          }
+        }
 
         setStats({
           totalJobs: jobs.length,
-          totalApplications: applications.length,
+          totalApplications: totalApplications,
           activeJobs: jobs.filter((job) => job.status === "ACTIVE").length,
-          recentApplications: applications.filter((app) => {
-            const appDate = new Date(app.applicationDate);
-            const weekAgo = new Date();
-            weekAgo.setDate(weekAgo.getDate() - 7);
-            return appDate > weekAgo;
-          }).length,
+          recentApplications: recentApplications,
         });
       } catch (error) {
         console.error("Failed to load dashboard stats:", error);
@@ -486,12 +567,16 @@ function MyJobPostings() {
     loadApplicationStatuses();
   }, []);
 
-  const filteredJobs = jobs.filter(
-    (job) =>
-      job.title?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      job.companyName?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      job.location?.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  // Compute filtered jobs based on search query
+  const filteredJobs = useMemo(() => {
+    if (!Array.isArray(jobs)) return [];
+    return jobs.filter(
+      (job) =>
+        job.title?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        job.companyName?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        job.location?.toLowerCase().includes(searchQuery.toLowerCase())
+    );
+  }, [jobs, searchQuery]);
 
   const handleViewJob = (job) => {
     setViewJobModal({ open: true, job });
@@ -552,17 +637,17 @@ function MyJobPostings() {
         prev.map((job) =>
           job.id === editJobModal.job.id
             ? {
-                ...job,
-                title: updateData.jobTitle,
-                companyName: updateData.companyName,
-                description: updateData.description,
-                jobType: updateData.jobType,
-                location: updateData.location,
-                status: updateData.status,
-                minSalary: updateData.minSalary,
-                maxSalary: updateData.maxSalary,
-                requiredSkills: updateData.requirements,
-              }
+              ...job,
+              title: updateData.jobTitle,
+              companyName: updateData.companyName,
+              description: updateData.description,
+              jobType: updateData.jobType,
+              location: updateData.location,
+              status: updateData.status,
+              minSalary: updateData.minSalary,
+              maxSalary: updateData.maxSalary,
+              requiredSkills: updateData.requirements,
+            }
             : job
         )
       );
@@ -842,11 +927,11 @@ function MyJobPostings() {
         applicants: prev.applicants.map((app) =>
           app.id === application.id
             ? {
-                ...app,
-                status: "INTERVIEW_SCHEDULED",
-                showDateTimePicker: false,
-                interviewDateTime: "",
-              }
+              ...app,
+              status: "INTERVIEW_SCHEDULED",
+              showDateTimePicker: false,
+              interviewDateTime: "",
+            }
             : app
         ),
       }));
@@ -866,11 +951,11 @@ function MyJobPostings() {
           applicants: prev.applicants.map((app) =>
             app.id === application.id
               ? {
-                  ...app,
-                  status: "INTERVIEW_SCHEDULED",
-                  showDateTimePicker: false,
-                  interviewDateTime: "",
-                }
+                ...app,
+                status: "INTERVIEW_SCHEDULED",
+                showDateTimePicker: false,
+                interviewDateTime: "",
+              }
               : app
           ),
         }));
@@ -1065,7 +1150,9 @@ function MyJobPostings() {
                   color="success.main"
                   sx={{ fontWeight: 700 }}
                 >
-                  {jobs.filter((job) => job.status === "ACTIVE").length}
+                  {Array.isArray(jobs)
+                    ? jobs.filter((job) => job.status === "ACTIVE").length
+                    : 0}
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
                   Active Jobs
@@ -1081,7 +1168,9 @@ function MyJobPostings() {
                   color="warning.main"
                   sx={{ fontWeight: 700 }}
                 >
-                  {jobs.filter((job) => job.status === "HOLD").length}
+                  {Array.isArray(jobs)
+                    ? jobs.filter((job) => job.status === "HOLD").length
+                    : 0}
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
                   On Hold
@@ -1097,10 +1186,12 @@ function MyJobPostings() {
                   color="info.main"
                   sx={{ fontWeight: 700 }}
                 >
-                  {jobs.reduce(
-                    (total, job) => total + (job.applications || 0),
-                    0
-                  )}
+                  {Array.isArray(jobs)
+                    ? jobs.reduce(
+                      (total, job) => total + (job.applications || 0),
+                      0
+                    )
+                    : 0}
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
                   Total Applications
@@ -1838,28 +1929,28 @@ function MyJobPostings() {
                           </Typography>
                           {application.jobSeekerProfile
                             ?.profileCompletionPercent && (
-                            <Box sx={{ mt: 1 }}>
-                              <Typography
-                                variant="caption"
-                                color="text.secondary"
-                              >
-                                Profile:{" "}
-                                {Math.round(
-                                  application.jobSeekerProfile
-                                    .profileCompletionPercent
-                                )}
-                                % Complete
-                              </Typography>
-                              <LinearProgress
-                                variant="determinate"
-                                value={
-                                  application.jobSeekerProfile
-                                    .profileCompletionPercent
-                                }
-                                sx={{ height: 4, borderRadius: 2, mt: 0.5 }}
-                              />
-                            </Box>
-                          )}
+                              <Box sx={{ mt: 1 }}>
+                                <Typography
+                                  variant="caption"
+                                  color="text.secondary"
+                                >
+                                  Profile:{" "}
+                                  {Math.round(
+                                    application.jobSeekerProfile
+                                      .profileCompletionPercent
+                                  )}
+                                  % Complete
+                                </Typography>
+                                <LinearProgress
+                                  variant="determinate"
+                                  value={
+                                    application.jobSeekerProfile
+                                      .profileCompletionPercent
+                                  }
+                                  sx={{ height: 4, borderRadius: 2, mt: 0.5 }}
+                                />
+                              </Box>
+                            )}
                         </Box>
                       </Box>
                       {/* <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
@@ -1940,123 +2031,121 @@ function MyJobPostings() {
                     {(application.jobSeekerProfile?.skills ||
                       application.jobSeekerProfile?.certifications ||
                       application.jobSeekerProfile?.expectedSalary) && (
-                      <Box
-                        sx={{
-                          mt: 2,
-                          pt: 2,
-                          borderTop: "1px solid",
-                          borderColor: "divider",
-                        }}
-                      >
-                        <Grid container spacing={2}>
-                          {application.jobSeekerProfile?.skills &&
-                            application.jobSeekerProfile.skills.length > 0 && (
-                              <Grid item xs={12} sm={6}>
-                                <Typography
-                                  variant="subtitle2"
-                                  color="text.secondary"
-                                  sx={{ mb: 1 }}
-                                >
-                                  Skills
-                                </Typography>
-                                <Box
-                                  sx={{
-                                    display: "flex",
-                                    flexWrap: "wrap",
-                                    gap: 0.5,
-                                  }}
-                                >
-                                  {application.jobSeekerProfile.skills
-                                    .slice(0, 3)
-                                    .map((skill, index) => (
-                                      <Chip
-                                        key={index}
-                                        label={skill}
-                                        size="small"
-                                        color="primary"
-                                        variant="outlined"
-                                      />
-                                    ))}
-                                  {application.jobSeekerProfile.skills.length >
-                                    3 && (
-                                    <Chip
-                                      label={`+${
-                                        application.jobSeekerProfile.skills
-                                          .length - 3
-                                      } more`}
-                                      size="small"
-                                      color="default"
-                                      variant="outlined"
-                                    />
-                                  )}
-                                </Box>
-                              </Grid>
-                            )}
-                          {application.jobSeekerProfile?.certifications &&
-                            application.jobSeekerProfile.certifications.length >
+                        <Box
+                          sx={{
+                            mt: 2,
+                            pt: 2,
+                            borderTop: "1px solid",
+                            borderColor: "divider",
+                          }}
+                        >
+                          <Grid container spacing={2}>
+                            {application.jobSeekerProfile?.skills &&
+                              application.jobSeekerProfile.skills.length > 0 && (
+                                <Grid item xs={12} sm={6}>
+                                  <Typography
+                                    variant="subtitle2"
+                                    color="text.secondary"
+                                    sx={{ mb: 1 }}
+                                  >
+                                    Skills
+                                  </Typography>
+                                  <Box
+                                    sx={{
+                                      display: "flex",
+                                      flexWrap: "wrap",
+                                      gap: 0.5,
+                                    }}
+                                  >
+                                    {application.jobSeekerProfile.skills
+                                      .slice(0, 3)
+                                      .map((skill, index) => (
+                                        <Chip
+                                          key={index}
+                                          label={skill}
+                                          size="small"
+                                          color="primary"
+                                          variant="outlined"
+                                        />
+                                      ))}
+                                    {application.jobSeekerProfile.skills.length >
+                                      3 && (
+                                        <Chip
+                                          label={`+${application.jobSeekerProfile.skills
+                                            .length - 3
+                                            } more`}
+                                          size="small"
+                                          color="default"
+                                          variant="outlined"
+                                        />
+                                      )}
+                                  </Box>
+                                </Grid>
+                              )}
+                            {application.jobSeekerProfile?.certifications &&
+                              application.jobSeekerProfile.certifications.length >
                               0 && (
+                                <Grid item xs={12} sm={6}>
+                                  <Typography
+                                    variant="subtitle2"
+                                    color="text.secondary"
+                                    sx={{ mb: 1 }}
+                                  >
+                                    Certifications
+                                  </Typography>
+                                  <Box
+                                    sx={{
+                                      display: "flex",
+                                      flexWrap: "wrap",
+                                      gap: 0.5,
+                                    }}
+                                  >
+                                    {application.jobSeekerProfile.certifications
+                                      .slice(0, 2)
+                                      .map((cert, index) => (
+                                        <Chip
+                                          key={index}
+                                          label={cert}
+                                          size="small"
+                                          color="secondary"
+                                          variant="outlined"
+                                        />
+                                      ))}
+                                    {application.jobSeekerProfile.certifications
+                                      .length > 2 && (
+                                        <Chip
+                                          label={`+${application.jobSeekerProfile
+                                            .certifications.length - 2
+                                            } more`}
+                                          size="small"
+                                          color="default"
+                                          variant="outlined"
+                                        />
+                                      )}
+                                  </Box>
+                                </Grid>
+                              )}
+                            {application.jobSeekerProfile?.expectedSalary && (
                               <Grid item xs={12} sm={6}>
                                 <Typography
                                   variant="subtitle2"
                                   color="text.secondary"
-                                  sx={{ mb: 1 }}
+                                  sx={{ mb: 0.5 }}
                                 >
-                                  Certifications
+                                  Expected Salary
                                 </Typography>
-                                <Box
-                                  sx={{
-                                    display: "flex",
-                                    flexWrap: "wrap",
-                                    gap: 0.5,
-                                  }}
+                                <Typography
+                                  variant="body2"
+                                  sx={{ fontWeight: 500, color: "success.main" }}
                                 >
-                                  {application.jobSeekerProfile.certifications
-                                    .slice(0, 2)
-                                    .map((cert, index) => (
-                                      <Chip
-                                        key={index}
-                                        label={cert}
-                                        size="small"
-                                        color="secondary"
-                                        variant="outlined"
-                                      />
-                                    ))}
-                                  {application.jobSeekerProfile.certifications
-                                    .length > 2 && (
-                                    <Chip
-                                      label={`+${
-                                        application.jobSeekerProfile
-                                          .certifications.length - 2
-                                      } more`}
-                                      size="small"
-                                      color="default"
-                                      variant="outlined"
-                                    />
-                                  )}
-                                </Box>
+                                  $
+                                  {application.jobSeekerProfile.expectedSalary.toLocaleString()}
+                                </Typography>
                               </Grid>
                             )}
-                          {application.jobSeekerProfile?.expectedSalary && (
-                            <Grid item xs={12} sm={6}>
-                              <Typography
-                                variant="subtitle2"
-                                color="text.secondary"
-                                sx={{ mb: 0.5 }}
-                              >
-                                Expected Salary
-                              </Typography>
-                              <Typography
-                                variant="body2"
-                                sx={{ fontWeight: 500, color: "success.main" }}
-                              >
-                                $
-                                {application.jobSeekerProfile.expectedSalary.toLocaleString()}
-                              </Typography>
-                            </Grid>
-                          )}
-                        </Grid>
-                      </Box>
-                    )}
+                          </Grid>
+                        </Box>
+                      )}
                   </Card>
                 </Grid>
               ))}
@@ -2689,8 +2778,11 @@ function ListNewVacancy() {
 
 // View Applicants Component
 function ViewApplicants() {
-  const [applications, setApplications] = useState([]);
+  const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [expandedJob, setExpandedJob] = useState(null);
+  const [jobApplications, setJobApplications] = useState({});
+  const [loadingApplications, setLoadingApplications] = useState({});
   const [applicationStatuses, setApplicationStatuses] = useState([]);
   const [profileModal, setProfileModal] = useState({
     open: false,
@@ -2714,6 +2806,15 @@ function ViewApplicants() {
     applicants: [],
     selectedApplicant: null,
   });
+  const [activeTab, setActiveTab] = useState(0);
+  const [allJobSeekers, setAllJobSeekers] = useState([]);
+  const [loadingJobSeekers, setLoadingJobSeekers] = useState(false);
+  const [jobTabs, setJobTabs] = useState({});
+  const [loadingAllJobSeekers, setLoadingAllJobSeekers] = useState(false);
+
+  const [matchingResumes, setMatchingResumes] = useState([]);
+  const [applicantResumes, setApplicantResumes] = useState([])
+
   const [filters, setFilters] = useState({
     status: "All Statuses",
     job: "All Jobs",
@@ -2743,54 +2844,20 @@ function ViewApplicants() {
   });
 
   useEffect(() => {
-    const loadApplications = async () => {
+    const loadJobs = async () => {
       try {
-        console.log("🔍 Starting to load applications...");
+        console.log("🔍 Starting to load jobs...");
         setLoading(true);
 
-        // Get all jobs for the current employer first
+        // Get all jobs for the current employer
         const jobsResponse = await jobAPI.getEmployerJobs();
         console.log("🔍 Jobs loaded:", jobsResponse);
-        const jobs = jobsResponse || [];
+        const jobsList = jobsResponse || [];
 
-        // Fetch applications for each job with complete details
-        const allApplications = [];
-        for (const job of jobs) {
-          try {
-            console.log(
-              `🔍 Loading applications for job: ${job.title} (ID: ${job.id})`
-            );
-            const jobApplications =
-              await applicationAPI.getJobApplicationsWithUserDetails(job.id);
-            console.log(
-              `🔍 Applications for job ${job.title}:`,
-              jobApplications
-            );
-
-            if (jobApplications && jobApplications.length > 0) {
-              // Add job information to each application
-              const applicationsWithJobInfo = jobApplications.map((app) => ({
-                ...app,
-                jobTitle: job.title,
-                companyName: job.companyName || job.company,
-                jobId: job.id,
-              }));
-              allApplications.push(...applicationsWithJobInfo);
-            }
-          } catch (error) {
-            console.error(
-              `❌ Failed to load applications for job ${job.id}:`,
-              error
-            );
-          }
-        }
-
-        console.log("🔍 Total applications loaded:", allApplications.length);
-        console.log("🔍 Applications data:", allApplications);
-        setApplications(allApplications);
+        setJobs(jobsList);
       } catch (error) {
-        console.error("❌ Failed to load applications:", error);
-        setApplications([]);
+        console.error("❌ Failed to load jobs:", error);
+        setJobs([]);
       } finally {
         setLoading(false);
         console.log("🔍 Loading finished");
@@ -2814,22 +2881,97 @@ function ViewApplicants() {
       }
     };
 
-    loadApplications();
+    loadJobs();
     loadApplicationStatuses();
   }, []);
 
-  const filteredApplications = applications.filter((app) => {
-    const status = app.application?.status || app.status;
-    const jobTitle = app.jobTitle || "Unknown Job";
+  // Fetch all jobseekers when the modal opens
+  useEffect(() => {
+    if (applicantsModal.selectedApplicant && activeTab === 1) {
+      fetchAllJobSeekers();
+    }
+  }, [applicantsModal.selectedApplicant, activeTab]);
 
-    if (filters.status !== "All Statuses" && status !== filters.status)
-      return false;
-    if (filters.job !== "All Jobs" && jobTitle !== filters.job) return false;
-    return true;
-  });
+  const handleViewApplicants = async (job) => {
+    if (expandedJob === job.id) {
+      // If already expanded, collapse it
+      setExpandedJob(null);
+      return;
+    }
 
-  const totalApplications = applications.length;
-  const filteredCount = filteredApplications.length;
+    try {
+      console.log("🔍 Loading applicants for job:", job.title);
+      setExpandedJob(job.id);
+      setLoadingApplications((prev) => ({ ...prev, [job.id]: true }));
+
+      // Load applicants for this specific job
+      const applicants = await applicationAPI.getJobApplicationsWithUserDetails(
+        job.id
+      );
+      console.log("🔍 Raw applicants data:", applicants);
+
+      const { appliedCandidates, matchedCandidates } = applicants;
+
+      setMatchingResumes(matchedCandidates);
+      setApplicantResumes(appliedCandidates);
+
+      // Load complete JobSeeker details for each applicant
+      const applicantsWithFullDetails = [];
+      for (const applicant of matchedCandidates || []) {
+        try {
+          const userId = applicant.application?.userId || applicant.user?.id;
+          if (userId) {
+            console.log(`🔍 Loading JobSeeker details for user: ${userId}`);
+            const userProfile = await userAPI.getUserProfileById(userId);
+            console.log(
+              `🔍 JobSeeker profile for user ${userId}:`,
+              userProfile
+            );
+
+            applicantsWithFullDetails.push({
+              ...applicant,
+              jobSeekerProfile: userProfile?.jobSeeker,
+              resumeDocumentId: userProfile?.resumeDocumentId,
+              coverLetterDocumentId: userProfile?.coverLetterDocumentId,
+              userProfile: userProfile,
+            });
+          } else {
+            console.warn("⚠️ No user ID found for applicant:", applicant);
+            applicantsWithFullDetails.push(applicant);
+          }
+        } catch (error) {
+          console.error(
+            `❌ Failed to load JobSeeker details for applicant:`,
+            error
+          );
+          applicantsWithFullDetails.push(applicant);
+        }
+      }
+
+      console.log(
+        "🔍 Applicants with full details:",
+        applicantsWithFullDetails
+      );
+      setJobApplications((prev) => ({
+        ...prev,
+        [job.id]: applicantsWithFullDetails,
+      }));
+    } catch (error) {
+      console.error("❌ Failed to load applicants:", error);
+      setJobApplications((prev) => ({
+        ...prev,
+        [job.id]: [],
+      }));
+    } finally {
+      setLoadingApplications((prev) => ({ ...prev, [job.id]: false }));
+    }
+  };
+
+  const totalJobs = jobs.length;
+  const totalApplications = Object.values(jobApplications).reduce(
+    (sum, apps) => sum + (apps?.length || 0),
+    0
+  );
 
   // Simple direct download function using the working URL structure
   const downloadDocumentDirect = async (userId, documentType) => {
@@ -2947,34 +3089,10 @@ function ViewApplicants() {
       );
 
       // Update the application status in the local state
-      setApplications((prev) =>
-        prev.map((app) => {
-          const appId = app.application?.id || app.id;
-          if (appId === applicationId) {
-            return {
-              ...app,
-              application: {
-                ...app.application,
-                status: newStatus,
-                rejectReason: rejectReason,
-              },
-            };
-          }
-          return app;
-        })
-      );
-
-      // Show success message (you can add a state for this)
-      console.log("Application status updated successfully!");
-    } catch (error) {
-      console.error("Failed to update application status:", error);
-      // If backend is not available, just update the status locally
-      if (
-        error.message.includes("Network Error") ||
-        error.code === "ERR_NETWORK"
-      ) {
-        setApplications((prev) =>
-          prev.map((app) => {
+      setJobApplications((prev) => {
+        const updated = { ...prev };
+        Object.keys(updated).forEach((jobId) => {
+          updated[jobId] = updated[jobId].map((app) => {
             const appId = app.application?.id || app.id;
             if (appId === applicationId) {
               return {
@@ -2987,8 +3105,40 @@ function ViewApplicants() {
               };
             }
             return app;
-          })
-        );
+          });
+        });
+        return updated;
+      });
+
+      // Show success message (you can add a state for this)
+      console.log("Application status updated successfully!");
+    } catch (error) {
+      console.error("Failed to update application status:", error);
+      // If backend is not available, just update the status locally
+      if (
+        error.message.includes("Network Error") ||
+        error.code === "ERR_NETWORK"
+      ) {
+        setJobApplications((prev) => {
+          const updated = { ...prev };
+          Object.keys(updated).forEach((jobId) => {
+            updated[jobId] = updated[jobId].map((app) => {
+              const appId = app.application?.id || app.id;
+              if (appId === applicationId) {
+                return {
+                  ...app,
+                  application: {
+                    ...app.application,
+                    status: newStatus,
+                    rejectReason: rejectReason,
+                  },
+                };
+              }
+              return app;
+            });
+          });
+          return updated;
+        });
         console.log(
           "Application status updated locally (backend not available)"
         );
@@ -3032,35 +3182,10 @@ function ViewApplicants() {
       );
 
       // Update the application status and hide the date picker
-      setApplications((prev) =>
-        prev.map((app) => {
-          const appId = app.application?.id || app.id;
-          const currentAppId = application.application?.id || application.id;
-          if (appId === currentAppId) {
-            return {
-              ...app,
-              application: {
-                ...app.application,
-                status: "INTERVIEW_SCHEDULED",
-              },
-              showDateTimePicker: false,
-              interviewDateTime: "",
-            };
-          }
-          return app;
-        })
-      );
-
-      console.log("Interview scheduled successfully!");
-    } catch (error) {
-      console.error("Failed to schedule interview:", error);
-      // If backend is not available, just update the status locally
-      if (
-        error.message.includes("Network Error") ||
-        error.code === "ERR_NETWORK"
-      ) {
-        setApplications((prev) =>
-          prev.map((app) => {
+      setJobApplications((prev) => {
+        const updated = { ...prev };
+        Object.keys(updated).forEach((jobId) => {
+          updated[jobId] = updated[jobId].map((app) => {
             const appId = app.application?.id || app.id;
             const currentAppId = application.application?.id || application.id;
             if (appId === currentAppId) {
@@ -3075,8 +3200,42 @@ function ViewApplicants() {
               };
             }
             return app;
-          })
-        );
+          });
+        });
+        return updated;
+      });
+
+      console.log("Interview scheduled successfully!");
+    } catch (error) {
+      console.error("Failed to schedule interview:", error);
+      // If backend is not available, just update the status locally
+      if (
+        error.message.includes("Network Error") ||
+        error.code === "ERR_NETWORK"
+      ) {
+        setJobApplications((prev) => {
+          const updated = { ...prev };
+          Object.keys(updated).forEach((jobId) => {
+            updated[jobId] = updated[jobId].map((app) => {
+              const appId = app.application?.id || app.id;
+              const currentAppId =
+                application.application?.id || application.id;
+              if (appId === currentAppId) {
+                return {
+                  ...app,
+                  application: {
+                    ...app.application,
+                    status: "INTERVIEW_SCHEDULED",
+                  },
+                  showDateTimePicker: false,
+                  interviewDateTime: "",
+                };
+              }
+              return app;
+            });
+          });
+          return updated;
+        });
         console.log("Interview status updated locally (backend not available)");
       }
     }
@@ -3180,6 +3339,55 @@ function ViewApplicants() {
     }
   };
 
+  const fetchAllJobSeekers = async () => {
+    try {
+      setLoadingAllJobSeekers(true);
+      console.log("🔍 Fetching all jobseeker profiles...");
+
+      // TODO: Implement this function in your userAPI service
+      // You'll need to create a backend endpoint to fetch all jobseeker profiles
+      // For now, I'll create a placeholder that you can implement
+
+      // Option 1: If you have a backend endpoint
+      // const response = await userAPI.getAllJobSeekers();
+
+      // Option 2: If you want to fetch from existing data (temporary solution)
+      // This would fetch jobseekers from jobs that have applications
+      const allJobSeekersFromJobs = [];
+      for (const job of jobs) {
+        if (jobApplications[job.id]) {
+          for (const application of jobApplications[job.id]) {
+            if (application.userProfile?.jobSeeker) {
+              allJobSeekersFromJobs.push(application.userProfile.jobSeeker);
+            }
+          }
+        }
+      }
+
+      // Remove duplicates based on user ID
+      const uniqueJobSeekers = allJobSeekersFromJobs.filter(
+        (jobSeeker, index, self) =>
+          index === self.findIndex((js) => js.id === jobSeeker.id)
+      );
+
+      setAllJobSeekers(uniqueJobSeekers);
+      console.log("✅ All jobseekers loaded:", uniqueJobSeekers);
+    } catch (error) {
+      console.error("❌ Failed to fetch all jobseekers:", error);
+      setAllJobSeekers([]);
+    } finally {
+      setLoadingAllJobSeekers(false);
+    }
+  };
+
+  // Effect to fetch jobseekers when Matching Resumes tab is clicked
+  useEffect(() => {
+    const currentJobId = expandedJob;
+    if (currentJobId && jobTabs[currentJobId] === 1) {
+      fetchAllJobSeekers();
+    }
+  }, [jobTabs, expandedJob]);
+
   const handleViewApplicantDetails = async (application) => {
     try {
       console.log("🔍 Loading applicant details for:", application);
@@ -3204,6 +3412,9 @@ function ViewApplicants() {
           profile: applicantProfile,
         },
       }));
+
+      // Reset to first tab
+      setActiveTab(0);
 
       // Load document information
       await loadDocumentInfo(userId);
@@ -3517,26 +3728,19 @@ function ViewApplicants() {
           <AnimatedBox animation="fadeInUp" delay={0.3}>
             <DashboardCard sx={{ p: 2 }}>
               <Typography variant="h6" sx={{ fontWeight: 600, mb: 2 }}>
-                Filter by Status
+                Applications Overview
               </Typography>
-              <TextField
-                select
-                fullWidth
-                value={filters.status}
-                onChange={(e) =>
-                  setFilters((prev) => ({ ...prev, status: e.target.value }))
-                }
-                size="small"
-              >
-                <MenuItem value="All Statuses">All Statuses</MenuItem>
-                <MenuItem value="RECEIVED">Received</MenuItem>
-                <MenuItem value="UNDER_REVIEW">Under Review</MenuItem>
-                <MenuItem value="INTERVIEW_SCHEDULED">
-                  Interview Scheduled
-                </MenuItem>
-                <MenuItem value="OFFERED">Offered</MenuItem>
-                <MenuItem value="REJECTED">Rejected</MenuItem>
-              </TextField>
+              <Box sx={{ textAlign: "center", py: 2 }}>
+                <Typography
+                  variant="h4"
+                  sx={{ fontWeight: 700, color: "info.main" }}
+                >
+                  {totalApplications}
+                </Typography>
+                <Typography variant="body2" color="text.secondary">
+                  Total Applications
+                </Typography>
+              </Box>
             </DashboardCard>
           </AnimatedBox>
         </Grid>
@@ -3545,34 +3749,42 @@ function ViewApplicants() {
           <AnimatedBox animation="fadeInUp" delay={0.4}>
             <DashboardCard sx={{ p: 2 }}>
               <Typography variant="h6" sx={{ fontWeight: 600, mb: 2 }}>
-                Filter by Job
+                Active Jobs
               </Typography>
-              <TextField
-                select
-                fullWidth
-                value={filters.job}
-                onChange={(e) =>
-                  setFilters((prev) => ({ ...prev, job: e.target.value }))
-                }
-                size="small"
-              >
-                <MenuItem value="All Jobs">All Jobs</MenuItem>
-                {Array.from(
-                  new Set(
-                    applications.map((app) => app.jobTitle || "Unknown Job")
-                  )
-                ).map((jobTitle) => (
-                  <MenuItem key={jobTitle} value={jobTitle}>
-                    {jobTitle}
-                  </MenuItem>
-                ))}
-              </TextField>
+              <Box sx={{ textAlign: "center", py: 2 }}>
+                <Typography
+                  variant="h4"
+                  sx={{ fontWeight: 700, color: "success.main" }}
+                >
+                  {jobs.filter((job) => job.status === "ACTIVE").length}
+                </Typography>
+                <Typography variant="body2" color="text.secondary">
+                  Active Positions
+                </Typography>
+              </Box>
             </DashboardCard>
           </AnimatedBox>
         </Grid>
 
         <Grid item xs={12} md={3}>
           <AnimatedBox animation="fadeInUp" delay={0.5}>
+            <StatsCard sx={{ textAlign: "center", p: 2 }}>
+              <Work sx={{ fontSize: 32, color: "primary.main", mb: 1 }} />
+              <Typography
+                variant="h6"
+                sx={{ fontWeight: 700, color: "text.primary" }}
+              >
+                {totalJobs}
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                Total Jobs Posted
+              </Typography>
+            </StatsCard>
+          </AnimatedBox>
+        </Grid>
+
+        <Grid item xs={12} md={3}>
+          <AnimatedBox animation="fadeInUp" delay={0.6}>
             <StatsCard sx={{ textAlign: "center", p: 2 }}>
               <People sx={{ fontSize: 32, color: "primary.main", mb: 1 }} />
               <Typography
@@ -3587,512 +3799,959 @@ function ViewApplicants() {
             </StatsCard>
           </AnimatedBox>
         </Grid>
-
-        <Grid item xs={12} md={3}>
-          <AnimatedBox animation="fadeInUp" delay={0.6}>
-            <StatsCard sx={{ textAlign: "center", p: 2 }}>
-              <CalendarToday
-                sx={{ fontSize: 32, color: "primary.main", mb: 1 }}
-              />
-              <Typography
-                variant="h6"
-                sx={{ fontWeight: 700, color: "text.primary" }}
-              >
-                {filteredCount}
-              </Typography>
-              <Typography variant="body2" color="text.secondary">
-                Filtered Results
-              </Typography>
-            </StatsCard>
-          </AnimatedBox>
-        </Grid>
       </Grid>
 
-      {/* Applications List */}
+      {/* Jobs List */}
       <AnimatedBox animation="fadeInUp" delay={0.7}>
         <DashboardCard>
           <Box sx={{ p: 3, borderBottom: "1px solid", borderColor: "divider" }}>
             <Typography variant="h6" sx={{ fontWeight: 600, mb: 1 }}>
-              Applications
+              My Job Postings
             </Typography>
-            <Typography variant="body2" color="text.secondary">
-              {filteredCount} application(s) found
-            </Typography>
+            {/* <Typography variant="body2" color="text.secondary">
+              {totalJobs} job(s) posted, {totalApplications} total
+              application(s)
+            </Typography> */}
           </Box>
 
           <Box sx={{ p: 3 }}>
-            {filteredApplications.length === 0 ? (
+            {jobs.length === 0 ? (
               <Box sx={{ textAlign: "center", py: 4 }}>
-                <People sx={{ fontSize: 64, color: "text.secondary", mb: 2 }} />
+                <Work sx={{ fontSize: 64, color: "text.secondary", mb: 2 }} />
                 <Typography variant="h6" color="text.secondary" sx={{ mb: 1 }}>
-                  No applications found
+                  No jobs posted yet
                 </Typography>
                 <Typography
                   variant="body2"
                   color="text.secondary"
                   sx={{ mb: 3 }}
                 >
-                  {applications.length === 0
-                    ? "No applications have been submitted yet."
-                    : "No applications match your current filters."}
+                  You haven't posted any jobs yet. Create your first job posting
+                  to start receiving applications.
                 </Typography>
-
-                {/* Add sample data for testing */}
-                <Button
-                  variant="outlined"
-                  onClick={() => {
-                    const sampleApplications = [
-                      {
-                        id: "sample-1",
-                        application: {
-                          id: "app-1",
-                          status: "RECEIVED",
-                          applicationDate: new Date().toISOString(),
-                          userId: "user-1",
-                        },
-                        applicantName: "John Doe",
-                        email: "john.doe@example.com",
-                        phoneNumber: "+1-555-0123",
-                        location: "New York, NY",
-                        jobTitle: "Software Developer",
-                        companyName: "Tech Corp",
-                        education: "Bachelor in Computer Science",
-                        skills: ["JavaScript", "React", "Node.js"],
-                        certifications: ["AWS Certified Developer"],
-                      },
-                      {
-                        id: "sample-2",
-                        application: {
-                          id: "app-2",
-                          status: "UNDER_REVIEW",
-                          applicationDate: new Date().toISOString(),
-                          userId: "user-2",
-                        },
-                        applicantName: "Jane Smith",
-                        email: "jane.smith@example.com",
-                        phoneNumber: "+1-555-0456",
-                        location: "San Francisco, CA",
-                        jobTitle: "Data Analyst",
-                        companyName: "Data Corp",
-                        education: "Master in Data Science",
-                        skills: ["Python", "SQL", "Tableau"],
-                        certifications: ["Google Data Analytics"],
-                      },
-                    ];
-                    setApplications(sampleApplications);
-                    console.log("🔍 Sample data loaded:", sampleApplications);
-                  }}
-                >
-                  Load Sample Data (Testing)
-                </Button>
               </Box>
             ) : (
               <Stack spacing={2}>
-                {filteredApplications.map((application) => (
+                {jobs.map((job) => (
                   <Box
-                    key={application.application?.id || application.id}
+                    key={job.id}
                     sx={{
-                      p: 3,
                       border: "1px solid",
                       borderColor: "divider",
                       borderRadius: 2,
                       backgroundColor: "background.paper",
+                      overflow: "hidden",
                     }}
                   >
+                    {/* Job Header */}
                     <Box
                       sx={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "flex-start",
-                        mb: 2,
+                        p: 3,
+                        backgroundColor: "background.paper",
+                        borderBottom:
+                          expandedJob === job.id ? "1px solid" : "none",
+                        borderColor: "divider",
                       }}
                     >
-                      <Box>
-                        <Typography
-                          variant="h6"
-                          sx={{ fontWeight: 600, mb: 1 }}
-                        >
-                          {application.applicantName || "Applicant"}
-                        </Typography>
-                        <Box
-                          sx={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 2,
-                            mb: 1,
-                          }}
-                        >
-                          <Chip
-                            label={
-                              application.application?.status ||
-                              application.status ||
-                              "RECEIVED"
-                            }
-                            color={getApplicationStatusColor(
-                              application.application?.status ||
-                                application.status
-                            )}
-                            size="small"
-                          />
+                      <Box
+                        sx={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "flex-start",
+                          mb: 2,
+                        }}
+                      >
+                        <Box sx={{ flex: 1 }}>
                           <Typography
-                            variant="body2"
-                            sx={{ color: "warning.main", fontWeight: 500 }}
+                            variant="h6"
+                            sx={{ fontWeight: 600, mb: 1 }}
                           >
-                            {Math.floor(Math.random() * 30) + 70}% Match
+                            {job.title || "Job Title"}
                           </Typography>
-                        </Box>
-
-                        <Typography
-                          variant="body1"
-                          sx={{ color: "primary.main", fontWeight: 500 }}
-                        >
-                          {application.jobTitle || "Job Title"}
-                        </Typography>
-                        <Typography variant="body2" color="text.secondary">
-                          {application.companyName || "Company Name"}
-                        </Typography>
-                      </Box>
-                    </Box>
-
-                    <Grid container spacing={2} sx={{ mb: 2 }}>
-                      <Grid item xs={12} sm={6}>
-                        <Box
-                          sx={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 1,
-                            mb: 1,
-                          }}
-                        >
-                          <Typography
-                            variant="body2"
-                            sx={{ color: "text.secondary" }}
-                          >
-                            Email:
-                          </Typography>
-                          <Typography variant="body2">
-                            {application.email || "email@example.com"}
-                          </Typography>
-                        </Box>
-                        <Box
-                          sx={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 1,
-                            mb: 1,
-                          }}
-                        >
-                          <Typography
-                            variant="body2"
-                            sx={{ color: "text.secondary" }}
-                          >
-                            Location:
-                          </Typography>
-                          <Typography variant="body2">
-                            {application.location || "Location"}
-                          </Typography>
-                        </Box>
-                      </Grid>
-                      <Grid item xs={12} sm={6}>
-                        <Box
-                          sx={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 1,
-                            mb: 1,
-                          }}
-                        >
-                          <Typography
-                            variant="body2"
-                            sx={{ color: "text.secondary" }}
-                          >
-                            Phone:
-                          </Typography>
-                          <Typography variant="body2">
-                            {application.phoneNumber || "+1-555-0000"}
-                          </Typography>
-                        </Box>
-                        <Box
-                          sx={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 1,
-                            mb: 1,
-                          }}
-                        >
-                          <Typography
-                            variant="body2"
-                            sx={{ color: "text.secondary" }}
-                          >
-                            Applied:
-                          </Typography>
-                          <Typography variant="body2">
-                            {application.application?.applicationDate
-                              ? new Date(
-                                  application.application.applicationDate
-                                ).toLocaleDateString()
-                              : new Date().toLocaleDateString()}
-                          </Typography>
-                        </Box>
-                        {/* Show rejection reason if status is REJECTED */}
-                        {(application.application?.status === "REJECTED" ||
-                          application.status === "REJECTED") &&
-                          (application.application?.rejectReason ||
-                            application.rejectReason) && (
-                            <Box
-                              sx={{
-                                mt: 1,
-                                p: 1,
-                                borderRadius: 1,
-                                border: "0.5px solid",
-                                borderColor: "error.main",
-                              }}
-                            >
-                              <Typography
-                                variant="body2"
-                                sx={{
-                                  color: "error.dark",
-                                  fontWeight: 500,
-                                  mb: 0.5,
-                                }}
-                              >
-                                Rejection Reason:{" "}
-                                {application.application?.rejectReason ||
-                                  application.rejectReason}
-                              </Typography>
-                              {/* <Typography variant="body2" sx={{ color: 'error.dark' }}>
-                            </Typography> */}
-                            </Box>
-                          )}
-                      </Grid>
-                    </Grid>
-
-                    {/* Additional applicant information */}
-                    {(application.education ||
-                      application.skills ||
-                      application.certifications) && (
-                      <Box sx={{ mb: 2 }}>
-                        {application.education && (
                           <Box
                             sx={{
                               display: "flex",
                               alignItems: "center",
-                              gap: 1,
+                              gap: 2,
                               mb: 1,
+                              flexWrap: "wrap",
                             }}
                           >
+                            <Chip
+                              label={job.status || "ACTIVE"}
+                              color={
+                                job.status === "ACTIVE" ? "success" : "default"
+                              }
+                              size="small"
+                            />
                             <Typography
                               variant="body2"
                               sx={{ color: "text.secondary" }}
                             >
-                              Education:
+                              {job.location || "Location not specified"}
                             </Typography>
-                            <Typography variant="body2">
-                              {application.education}
+                            <Typography
+                              variant="body2"
+                              sx={{ color: "text.secondary" }}
+                            >
+                              {job.type || "Job type not specified"}
                             </Typography>
                           </Box>
-                        )}
-                        {application.skills &&
-                          application.skills.length > 0 && (
-                            <Box
+                          <Typography variant="body2" color="text.secondary">
+                            {job.companyName ||
+                              job.company?.name ||
+                              "Company Name"}
+                          </Typography>
+                          {job.description && (
+                            <Typography
+                              variant="body2"
+                              color="text.secondary"
                               sx={{
-                                display: "flex",
-                                alignItems: "center",
-                                gap: 1,
-                                mb: 1,
+                                mt: 1,
+                                display: "-webkit-box",
+                                WebkitLineClamp: 2,
+                                WebkitBoxOrient: "vertical",
+                                overflow: "hidden",
                               }}
                             >
-                              <Typography
-                                variant="body2"
-                                sx={{ color: "text.secondary" }}
-                              >
-                                Skills:
-                              </Typography>
-                              <Typography variant="body2">
-                                {application.skills.join(", ")}
-                              </Typography>
-                            </Box>
+                              {job.description}
+                            </Typography>
                           )}
-                        {application.certifications &&
-                          application.certifications.length > 0 && (
-                            <Box
-                              sx={{
-                                display: "flex",
-                                alignItems: "center",
-                                gap: 1,
-                                mb: 1,
-                              }}
-                            >
-                              <Typography
-                                variant="body2"
-                                sx={{ color: "text.secondary" }}
-                              >
-                                Certifications:
-                              </Typography>
-                              <Typography variant="body2">
-                                {application.certifications.join(", ")}
-                              </Typography>
-                            </Box>
-                          )}
-                      </Box>
-                    )}
-
-                    <Box
-                      sx={{
-                        display: "flex",
-                        justifyContent: "flex-end",
-                        gap: 1,
-                        alignItems: "center",
-                      }}
-                    >
-                      <FormControl size="small" sx={{ minWidth: 120 }}>
-                        <Select
-                          value={
-                            application.application?.status ||
-                            application.status ||
-                            "RECEIVED"
-                          }
-                          onChange={(e) => {
-                            const newStatus = e.target.value;
-                            if (newStatus === "INTERVIEW_SCHEDULED") {
-                              // Show date/time picker inline
-                              setApplications((prev) =>
-                                prev.map((app) => {
-                                  const appId = app.application?.id || app.id;
-                                  const currentAppId =
-                                    application.application?.id ||
-                                    application.id;
-                                  if (appId === currentAppId) {
-                                    return {
-                                      ...app,
-                                      application: {
-                                        ...app.application,
-                                        status: newStatus,
-                                      },
-                                      showDateTimePicker: true,
-                                    };
-                                  }
-                                  return app;
-                                })
-                              );
-                            } else if (newStatus === "REJECTED") {
-                              // Show rejection reason modal
-                              setRejectionModal({
-                                open: true,
-                                applicationId:
-                                  application.application?.id || application.id,
-                                rejectReason: "",
-                              });
-                            } else {
-                              handleUpdateApplicationStatus(
-                                application.application?.id || application.id,
-                                newStatus
-                              );
-                            }
-                          }}
-                          sx={{ minWidth: 120 }}
-                        >
-                          {applicationStatuses.map((status) => (
-                            <MenuItem key={status} value={status}>
-                              {status.replace("_", " ")}
-                            </MenuItem>
-                          ))}
-                        </Select>
-                      </FormControl>
-
-                      <Button
-                        size="small"
-                        variant="outlined"
-                        startIcon={<Edit />}
-                        onClick={() => handleContact(application)}
-                      >
-                        Contact
-                      </Button>
-                      <Button
-                        size="small"
-                        variant="contained"
-                        startIcon={<Visibility />}
-                        onClick={() => handleViewApplicantDetails(application)}
-                      >
-                        View Details
-                      </Button>
-                    </Box>
-                    {application.showDateTimePicker && (
-                      <Box
-                        sx={{
-                          mt: 2,
-                          p: 2,
-                          border: "1px solid",
-                          borderColor: "divider",
-                          borderRadius: 1,
-                        }}
-                      >
-                        <Typography variant="subtitle2" sx={{ mb: 1 }}>
-                          Schedule Interview
-                        </Typography>
-                        <Box
-                          sx={{ display: "flex", gap: 2, alignItems: "center" }}
-                        >
-                          <TextField
-                            size="small"
-                            type="datetime-local"
-                            label="Interview Date & Time"
-                            value={application.interviewDateTime || ""}
-                            onChange={(e) => {
-                              setApplications((prev) =>
-                                prev.map((app) => {
-                                  const appId = app.application?.id || app.id;
-                                  const currentAppId =
-                                    application.application?.id ||
-                                    application.id;
-                                  if (appId === currentAppId) {
-                                    return {
-                                      ...app,
-                                      interviewDateTime: e.target.value,
-                                    };
-                                  }
-                                  return app;
-                                })
-                              );
-                            }}
-                            InputLabelProps={{ shrink: true }}
-                            sx={{ minWidth: 200 }}
-                          />
-                          <Button
-                            size="small"
-                            variant="contained"
-                            onClick={() =>
-                              handleScheduleInterviewWithDateTime(application)
-                            }
-                            disabled={!application.interviewDateTime}
-                          >
-                            Schedule
-                          </Button>
-                          <Button
-                            size="small"
-                            variant="outlined"
-                            onClick={() => {
-                              setApplications((prev) =>
-                                prev.map((app) => {
-                                  const appId = app.application?.id || app.id;
-                                  const currentAppId =
-                                    application.application?.id ||
-                                    application.id;
-                                  if (appId === currentAppId) {
-                                    return {
-                                      ...app,
-                                      showDateTimePicker: false,
-                                      interviewDateTime: "",
-                                    };
-                                  }
-                                  return app;
-                                })
-                              );
-                            }}
-                          >
-                            Cancel
-                          </Button>
                         </Box>
+                        <Box
+                          sx={{
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 1,
+                            alignItems: "flex-end",
+                          }}
+                        >
+                          <Button
+                            variant={
+                              expandedJob === job.id ? "contained" : "outlined"
+                            }
+                            startIcon={<People />}
+                            onClick={() => handleViewApplicants(job)}
+                            sx={{ minWidth: 140 }}
+                          >
+                            {expandedJob === job.id
+                              ? "Hide Applicants"
+                              : "View Applicants"}
+                          </Button>
+                          {/* <Typography variant="caption" color="text.secondary">
+                            {jobApplications[job.id]?.length || 0} applicant(s)
+                          </Typography> */}
+                        </Box>
+                      </Box>
+                    </Box>
+
+                    {/* Applications Accordion */}
+                    {expandedJob === job.id && (
+                      <Box sx={{ p: 3, backgroundColor: "grey.50" }}>
+                        {loadingApplications[job.id] ? (
+                          <Box
+                            sx={{
+                              display: "flex",
+                              justifyContent: "center",
+                              p: 4,
+                            }}
+                          >
+                            <CircularProgress />
+                          </Box>
+                        ) : jobApplications[job.id]?.length === 0 ? (
+                          <Box sx={{ textAlign: "center", py: 4 }}>
+                            <People
+                              sx={{
+                                fontSize: 48,
+                                color: "text.secondary",
+                                mb: 2,
+                              }}
+                            />
+                            <Typography
+                              variant="h6"
+                              color="text.secondary"
+                              sx={{ mb: 1 }}
+                            >
+                              No applicants yet
+                            </Typography>
+                            <Typography variant="body2" color="text.secondary">
+                              Applicants will appear here once they apply for
+                              this position.
+                            </Typography>
+                          </Box>
+                        ) : (
+                          <Box>
+                            {/* <Typography
+                              variant="h6"
+                              sx={{
+                                fontWeight: 600,
+                                mb: 3,
+                                color: "primary.main",
+                              }}
+                            >
+                              Applications for {job.title}
+                            </Typography> */}
+
+                            {/* Tabs for Applications Section */}
+                            <Box
+                              sx={{
+                                borderBottom: 1,
+                                borderColor: "divider",
+                                mb: 3,
+                              }}
+                            >
+                              <Tabs
+                                value={jobTabs[job.id] || 0}
+                                onChange={(e, newValue) =>
+                                  setJobTabs((prev) => ({
+                                    ...prev,
+                                    [job.id]: newValue,
+                                  }))
+                                }
+                                aria-label="applications tabs"
+                              >
+                                <Tab
+                                  label="Applicant Resumes"
+                                  {...a11yProps(0)}
+                                />
+                                <Tab
+                                  label="Matching Resumes"
+                                  {...a11yProps(1)}
+                                />
+                              </Tabs>
+                            </Box>
+
+                            {/* Tab 0: Applicants Resumes */}
+                            <TabPanel value={jobTabs[job.id] || 0} index={0}>
+                              <Stack spacing={2}>
+                                {applicantResumes.map(
+                                  (application, index) => (
+                                    <Box
+                                      key={
+                                        application.application?.id ||
+                                        application.id ||
+                                        index
+                                      }
+                                      sx={{
+                                        p: 3,
+                                        border: "1px solid",
+                                        borderColor: "divider",
+                                        borderRadius: 2,
+                                        backgroundColor: "background.paper",
+                                      }}
+                                    >
+                                      <Box
+                                        sx={{
+                                          display: "flex",
+                                          justifyContent: "space-between",
+                                          alignItems: "flex-start",
+                                          mb: 2,
+                                        }}
+                                      >
+                                        <Box>
+                                          <Typography
+                                            variant="h6"
+                                            sx={{ fontWeight: 600, mb: 1 }}
+                                          >
+                                            {application.applicantName ||
+                                              "Applicant"}
+                                          </Typography>
+                                          <Box
+                                            sx={{
+                                              display: "flex",
+                                              alignItems: "center",
+                                              gap: 2,
+                                              mb: 1,
+                                            }}
+                                          >
+                                            <Chip
+                                              label={
+                                                application.application
+                                                  ?.status ||
+                                                application.status ||
+                                                "RECEIVED"
+                                              }
+                                              color={getApplicationStatusColor(
+                                                application.application
+                                                  ?.status || application.status
+                                              )}
+                                              size="small"
+                                            />
+                                            <Typography
+                                              variant="body2"
+                                              sx={{
+                                                color: "warning.main",
+                                                fontWeight: 500,
+                                              }}
+                                            >
+                                              {application.match_pct}
+                                              % Match
+                                            </Typography>
+                                          </Box>
+                                        </Box>
+                                      </Box>
+
+                                      <Grid
+                                        container
+                                        spacing={2}
+                                        sx={{ mb: 2 }}
+                                      >
+                                        <Grid item xs={12} sm={6}>
+                                          <Box
+                                            sx={{
+                                              display: "flex",
+                                              alignItems: "center",
+                                              gap: 1,
+                                              mb: 1,
+                                            }}
+                                          >
+                                            <Typography
+                                              variant="body2"
+                                              sx={{ color: "text.secondary" }}
+                                            >
+                                              Email:
+                                            </Typography>
+                                            <Typography variant="body2">
+                                              {application.email ||
+                                                "email@example.com"}
+                                            </Typography>
+                                          </Box>
+                                          <Box
+                                            sx={{
+                                              display: "flex",
+                                              alignItems: "center",
+                                              gap: 1,
+                                              mb: 1,
+                                            }}
+                                          >
+                                            <Typography
+                                              variant="body2"
+                                              sx={{ color: "text.secondary" }}
+                                            >
+                                              Location:
+                                            </Typography>
+                                            <Typography variant="body2">
+                                              {application.location ||
+                                                "Location"}
+                                            </Typography>
+                                          </Box>
+                                        </Grid>
+                                        <Grid item xs={12} sm={6}>
+                                          <Box
+                                            sx={{
+                                              display: "flex",
+                                              alignItems: "center",
+                                              gap: 1,
+                                              mb: 1,
+                                            }}
+                                          >
+                                            <Typography
+                                              variant="body2"
+                                              sx={{ color: "text.secondary" }}
+                                            >
+                                              Phone:
+                                            </Typography>
+                                            <Typography variant="body2">
+                                              {application.phoneNumber ||
+                                                "+1-555-0000"}
+                                            </Typography>
+                                          </Box>
+                                          <Box
+                                            sx={{
+                                              display: "flex",
+                                              alignItems: "center",
+                                              gap: 1,
+                                              mb: 1,
+                                            }}
+                                          >
+                                            <Typography
+                                              variant="body2"
+                                              sx={{ color: "text.secondary" }}
+                                            >
+                                              Applied:
+                                            </Typography>
+                                            <Typography variant="body2">
+                                              {application.application
+                                                ?.applicationDate
+                                                ? new Date(
+                                                  application.application.applicationDate
+                                                ).toLocaleDateString()
+                                                : new Date().toLocaleDateString()}
+                                            </Typography>
+                                          </Box>
+                                          {/* Show rejection reason if status is REJECTED */}
+                                          {(application.application?.status ===
+                                            "REJECTED" ||
+                                            application.status ===
+                                            "REJECTED") &&
+                                            (application.application
+                                              ?.rejectReason ||
+                                              application.rejectReason) && (
+                                              <Box
+                                                sx={{
+                                                  mt: 1,
+                                                  p: 1,
+                                                  borderRadius: 1,
+                                                  border: "0.5px solid",
+                                                  borderColor: "error.main",
+                                                }}
+                                              >
+                                                <Typography
+                                                  variant="body2"
+                                                  sx={{
+                                                    color: "error.dark",
+                                                    fontWeight: 500,
+                                                    mb: 0.5,
+                                                  }}
+                                                >
+                                                  Rejection Reason:{" "}
+                                                  {application.application
+                                                    ?.rejectReason ||
+                                                    application.rejectReason}
+                                                </Typography>
+                                              </Box>
+                                            )}
+                                        </Grid>
+                                      </Grid>
+
+                                      {/* Additional applicant information */}
+                                      {(application.education ||
+                                        application.skills ||
+                                        application.certifications) && (
+                                          <Box sx={{ mb: 2 }}>
+                                            {application.education && (
+                                              <Box
+                                                sx={{
+                                                  display: "flex",
+                                                  alignItems: "center",
+                                                  gap: 1,
+                                                  mb: 1,
+                                                }}
+                                              >
+                                                <Typography
+                                                  variant="body2"
+                                                  sx={{ color: "text.secondary" }}
+                                                >
+                                                  Education:
+                                                </Typography>
+                                                <Typography variant="body2">
+                                                  {application.education}
+                                                </Typography>
+                                              </Box>
+                                            )}
+                                            {application.skills &&
+                                              application.skills.length > 0 && (
+                                                <Box
+                                                  sx={{
+                                                    display: "flex",
+                                                    alignItems: "center",
+                                                    gap: 1,
+                                                    mb: 1,
+                                                  }}
+                                                >
+                                                  <Typography
+                                                    variant="body2"
+                                                    sx={{
+                                                      color: "text.secondary",
+                                                    }}
+                                                  >
+                                                    Skills:
+                                                  </Typography>
+                                                  <Typography variant="body2">
+                                                    {application.skills.join(
+                                                      ", "
+                                                    )}
+                                                  </Typography>
+                                                </Box>
+                                              )}
+                                            {application.certifications &&
+                                              application.certifications.length >
+                                              0 && (
+                                                <Box
+                                                  sx={{
+                                                    display: "flex",
+                                                    alignItems: "center",
+                                                    gap: 1,
+                                                    mb: 1,
+                                                  }}
+                                                >
+                                                  <Typography
+                                                    variant="body2"
+                                                    sx={{
+                                                      color: "text.secondary",
+                                                    }}
+                                                  >
+                                                    Certifications:
+                                                  </Typography>
+                                                  <Typography variant="body2">
+                                                    {application.certifications.join(
+                                                      ", "
+                                                    )}
+                                                  </Typography>
+                                                </Box>
+                                              )}
+                                          </Box>
+                                        )}
+
+                                      <Box
+                                        sx={{
+                                          display: "flex",
+                                          justifyContent: "flex-end",
+                                          gap: 1,
+                                          alignItems: "center",
+                                        }}
+                                      >
+                                        <FormControl
+                                          size="small"
+                                          sx={{ minWidth: 120 }}
+                                        >
+                                          <Select
+                                            value={
+                                              application.application?.status ||
+                                              application.status ||
+                                              "RECEIVED"
+                                            }
+                                            onChange={(e) => {
+                                              const newStatus = e.target.value;
+                                              if (
+                                                newStatus ===
+                                                "INTERVIEW_SCHEDULED"
+                                              ) {
+                                                // Show date/time picker inline
+                                                setJobApplications((prev) => ({
+                                                  ...prev,
+                                                  [job.id]: prev[job.id].map(
+                                                    (app) => {
+                                                      const appId =
+                                                        app.application?.id ||
+                                                        app.id;
+                                                      const currentAppId =
+                                                        application.application
+                                                          ?.id ||
+                                                        application.id;
+                                                      if (
+                                                        appId === currentAppId
+                                                      ) {
+                                                        return {
+                                                          ...app,
+                                                          application: {
+                                                            ...app.application,
+                                                            status: newStatus,
+                                                          },
+                                                          showDateTimePicker: true,
+                                                        };
+                                                      }
+                                                      return app;
+                                                    }
+                                                  ),
+                                                }));
+                                              } else if (
+                                                newStatus === "REJECTED"
+                                              ) {
+                                                // Show rejection reason modal
+                                                setRejectionModal({
+                                                  open: true,
+                                                  applicationId:
+                                                    application.application
+                                                      ?.id || application.id,
+                                                  rejectReason: "",
+                                                });
+                                              } else {
+                                                handleUpdateApplicationStatus(
+                                                  application.application?.id ||
+                                                  application.id,
+                                                  newStatus
+                                                );
+                                              }
+                                            }}
+                                            sx={{ minWidth: 120 }}
+                                          >
+                                            {applicationStatuses.map(
+                                              (status) => (
+                                                <MenuItem
+                                                  key={status}
+                                                  value={status}
+                                                >
+                                                  {status.replace("_", " ")}
+                                                </MenuItem>
+                                              )
+                                            )}
+                                          </Select>
+                                        </FormControl>
+
+                                        <Button
+                                          size="small"
+                                          variant="outlined"
+                                          // startIcon={<Visibility />}
+                                          onClick={() => {
+                                            const userId =
+                                              application.application?.userId ||
+                                              application.user?.id;
+                                            if (userId) {
+                                              openDocumentInNewTab(
+                                                userId,
+                                                "resume"
+                                              );
+                                            } else {
+                                              alert(
+                                                "No user ID found for this applicant"
+                                              );
+                                            }
+                                          }}
+                                        >
+                                          Resume Analysis
+                                        </Button>
+                                        <Button
+                                          size="small"
+                                          variant="contained"
+                                          startIcon={<Visibility />}
+                                          onClick={() =>
+                                            handleViewApplicantDetails(
+                                              application
+                                            )
+                                          }
+                                        >
+                                          View Details
+                                        </Button>
+                                      </Box>
+                                      {application.showDateTimePicker && (
+                                        <Box
+                                          sx={{
+                                            mt: 2,
+                                            p: 2,
+                                            border: "1px solid",
+                                            borderColor: "divider",
+                                            borderRadius: 1,
+                                          }}
+                                        >
+                                          <Typography
+                                            variant="subtitle2"
+                                            sx={{ mb: 1 }}
+                                          >
+                                            Schedule Interview
+                                          </Typography>
+                                          <Box
+                                            sx={{
+                                              display: "flex",
+                                              gap: 2,
+                                              alignItems: "center",
+                                            }}
+                                          >
+                                            <TextField
+                                              size="small"
+                                              type="datetime-local"
+                                              label="Interview Date & Time"
+                                              value={
+                                                application.interviewDateTime ||
+                                                ""
+                                              }
+                                              onChange={(e) => {
+                                                setJobApplications((prev) => ({
+                                                  ...prev,
+                                                  [job.id]: prev[job.id].map(
+                                                    (app) => {
+                                                      const appId =
+                                                        app.application?.id ||
+                                                        app.id;
+                                                      const currentAppId =
+                                                        application.application
+                                                          ?.id ||
+                                                        application.id;
+                                                      if (
+                                                        appId === currentAppId
+                                                      ) {
+                                                        return {
+                                                          ...app,
+                                                          interviewDateTime:
+                                                            e.target.value,
+                                                        };
+                                                      }
+                                                      return app;
+                                                    }
+                                                  ),
+                                                }));
+                                              }}
+                                              InputLabelProps={{ shrink: true }}
+                                              sx={{ minWidth: 200 }}
+                                            />
+                                            <Button
+                                              size="small"
+                                              variant="contained"
+                                              onClick={() =>
+                                                handleScheduleInterviewWithDateTime(
+                                                  application
+                                                )
+                                              }
+                                              disabled={
+                                                !application.interviewDateTime
+                                              }
+                                            >
+                                              Schedule
+                                            </Button>
+                                            <Button
+                                              size="small"
+                                              variant="outlined"
+                                              onClick={() => {
+                                                setJobApplications((prev) => ({
+                                                  ...prev,
+                                                  [job.id]: prev[job.id].map(
+                                                    (app) => {
+                                                      const appId =
+                                                        app.application?.id ||
+                                                        app.id;
+                                                      const currentAppId =
+                                                        application.application
+                                                          ?.id ||
+                                                        application.id;
+                                                      if (
+                                                        appId === currentAppId
+                                                      ) {
+                                                        return {
+                                                          ...app,
+                                                          showDateTimePicker: false,
+                                                          interviewDateTime: "",
+                                                        };
+                                                      }
+                                                      return app;
+                                                    }
+                                                  ),
+                                                }));
+                                              }}
+                                            >
+                                              Cancel
+                                            </Button>
+                                          </Box>
+                                        </Box>
+                                      )}
+                                    </Box>
+                                  )
+                                )}
+                              </Stack>
+                            </TabPanel>
+
+                            {/* Tab 1: Matching Resumes */}
+                            <TabPanel value={jobTabs[job.id] || 0} index={1}>
+                              <Box>
+                                {loadingAllJobSeekers ? (
+                                  <Box
+                                    sx={{
+                                      display: "flex",
+                                      justifyContent: "center",
+                                      p: 4,
+                                    }}
+                                  >
+                                    <CircularProgress />
+                                  </Box>
+                                ) : matchingResumes.length > 0 ? (
+                                  <Stack spacing={2}>
+                                    {matchingResumes.map((jobSeeker, index) => (
+                                      <Box
+                                        key={jobSeeker.id || index}
+                                        sx={{
+                                          p: 3,
+                                          border: "1px solid",
+                                          borderColor: "divider",
+                                          borderRadius: 2,
+                                          backgroundColor: "background.paper",
+                                        }}
+                                      >
+                                        <Box
+                                          sx={{
+                                            display: "flex",
+                                            justifyContent: "space-between",
+                                            alignItems: "flex-start",
+                                            mb: 2,
+                                          }}
+                                        >
+                                          <Box>
+                                            <Typography
+                                              variant="h6"
+                                              sx={{ fontWeight: 600, mb: 1 }}
+                                            >
+                                              {jobSeeker.firstName}{" "}
+                                              {jobSeeker.lastName}
+                                            </Typography>
+                                            <Box
+                                              sx={{
+                                                display: "flex",
+                                                alignItems: "center",
+                                                gap: 2,
+                                                mb: 1,
+                                              }}
+                                            >
+                                              <Chip
+                                                label="Available"
+                                                color="success"
+                                                size="small"
+                                              />
+                                              <Typography
+                                                variant="body2"
+                                                sx={{
+                                                  color: "warning.main",
+                                                  fontWeight: 500,
+                                                }}
+                                              >
+                                                {jobSeeker.match_pct}
+                                                % Match
+                                              </Typography>
+                                            </Box>
+                                          </Box>
+                                        </Box>
+
+                                        <Grid
+                                          container
+                                          spacing={2}
+                                          sx={{ mb: 2 }}
+                                        >
+                                          <Grid item xs={12} sm={6}>
+                                            <Box
+                                              sx={{
+                                                display: "flex",
+                                                alignItems: "center",
+                                                gap: 1,
+                                                mb: 1,
+                                              }}
+                                            >
+                                              <Typography
+                                                variant="body2"
+                                                sx={{ color: "text.secondary" }}
+                                              >
+                                                Email:
+                                              </Typography>
+                                              <Typography variant="body2">
+                                                {jobSeeker.email ||
+                                                  "email@example.com"}
+                                              </Typography>
+                                            </Box>
+                                            <Box
+                                              sx={{
+                                                display: "flex",
+                                                alignItems: "center",
+                                                gap: 1,
+                                                mb: 1,
+                                              }}
+                                            >
+                                              <Typography
+                                                variant="body2"
+                                                sx={{ color: "text.secondary" }}
+                                              >
+                                                Location:
+                                              </Typography>
+                                              <Typography variant="body2">
+                                                {jobSeeker.location ||
+                                                  "Location"}
+                                              </Typography>
+                                            </Box>
+                                          </Grid>
+                                          <Grid item xs={12} sm={6}>
+                                            <Box
+                                              sx={{
+                                                display: "flex",
+                                                alignItems: "center",
+                                                gap: 1,
+                                                mb: 1,
+                                              }}
+                                            >
+                                              <Typography
+                                                variant="body2"
+                                                sx={{ color: "text.secondary" }}
+                                              >
+                                                Phone:
+                                              </Typography>
+                                              <Typography variant="body2">
+                                                {jobSeeker.phoneNumber ||
+                                                  "+1-555-0000"}
+                                              </Typography>
+                                            </Box>
+                                            <Box
+                                              sx={{
+                                                display: "flex",
+                                                alignItems: "center",
+                                                gap: 1,
+                                                mb: 1,
+                                              }}
+                                            >
+                                              <Typography
+                                                variant="body2"
+                                                sx={{ color: "text.secondary" }}
+                                              >
+                                                Experience:
+                                              </Typography>
+                                              <Typography variant="body2">
+                                                {jobSeeker.yearsOfExperience ||
+                                                  "N/A"}{" "}
+                                                years
+                                              </Typography>
+                                            </Box>
+                                          </Grid>
+                                        </Grid>
+
+                                        <Box
+                                          sx={{
+                                            display: "flex",
+                                            justifyContent: "flex-end",
+                                            gap: 1,
+                                            alignItems: "center",
+                                          }}
+                                        >
+                                          <Button
+                                            variant="outlined"
+                                            startIcon={<Visibility />}
+                                            onClick={() =>
+                                              handleViewJobSeekerProfile(
+                                                jobSeeker
+                                              )
+                                            }
+                                          >
+                                            View Profile
+                                          </Button>
+                                          <Button
+                                            variant="outlined"
+                                            startIcon={<Visibility />}
+                                            onClick={() => {
+                                              if (jobSeeker.id) {
+                                                openDocumentInNewTab(
+                                                  jobSeeker.id,
+                                                  "resume"
+                                                );
+                                              } else {
+                                                alert(
+                                                  "No user ID found for this jobseeker"
+                                                );
+                                              }
+                                            }}
+                                          >
+                                            Resume View
+                                          </Button>
+                                          <Button
+                                            variant="contained"
+                                            startIcon={<Description />}
+                                            onClick={() =>
+                                              handleDownloadJobSeekerResume(
+                                                jobSeeker.id
+                                              )
+                                            }
+                                          >
+                                            Download Resume
+                                          </Button>
+                                        </Box>
+                                      </Box>
+                                    ))}
+                                  </Stack>
+                                ) : (
+                                  <Box sx={{ textAlign: "center", p: 4 }}>
+                                    <Typography
+                                      variant="body1"
+                                      color="text.secondary"
+                                    >
+                                      No jobseekers found.
+                                    </Typography>
+                                  </Box>
+                                )}
+                              </Box>
+                            </TabPanel>
+                          </Box>
+                        )}
                       </Box>
                     )}
                   </Box>
@@ -4221,25 +4880,25 @@ function ViewApplicants() {
                     </Typography>
                     {profileModal.userProfile?.jobSeeker
                       ?.profileCompletionPercent && (
-                      <Box sx={{ mt: 2 }}>
-                        <Typography variant="body2" sx={{ mb: 1 }}>
-                          Profile Completion:{" "}
-                          {Math.round(
-                            profileModal.userProfile.jobSeeker
-                              .profileCompletionPercent
-                          )}
-                          %
-                        </Typography>
-                        <LinearProgress
-                          variant="determinate"
-                          value={
-                            profileModal.userProfile.jobSeeker
-                              .profileCompletionPercent
-                          }
-                          sx={{ height: 8, borderRadius: 4 }}
-                        />
-                      </Box>
-                    )}
+                        <Box sx={{ mt: 2 }}>
+                          <Typography variant="body2" sx={{ mb: 1 }}>
+                            Profile Completion:{" "}
+                            {Math.round(
+                              profileModal.userProfile.jobSeeker
+                                .profileCompletionPercent
+                            )}
+                            %
+                          </Typography>
+                          <LinearProgress
+                            variant="determinate"
+                            value={
+                              profileModal.userProfile.jobSeeker
+                                .profileCompletionPercent
+                            }
+                            sx={{ height: 8, borderRadius: 4 }}
+                          />
+                        </Box>
+                      )}
                   </Box>
                 </Grid>
 
@@ -4303,8 +4962,8 @@ function ViewApplicants() {
                   <Typography variant="body1" sx={{ mb: 2 }}>
                     {profileModal.userProfile?.jobSeeker?.dateOfBirth
                       ? new Date(
-                          profileModal.userProfile.jobSeeker.dateOfBirth
-                        ).toLocaleDateString()
+                        profileModal.userProfile.jobSeeker.dateOfBirth
+                      ).toLocaleDateString()
                       : "N/A"}
                   </Typography>
                 </Grid>
@@ -4316,8 +4975,8 @@ function ViewApplicants() {
                   <Typography variant="body1" sx={{ mb: 2 }}>
                     {profileModal.applicant.application?.applicationDate
                       ? new Date(
-                          profileModal.applicant.application.applicationDate
-                        ).toLocaleDateString()
+                        profileModal.applicant.application.applicationDate
+                      ).toLocaleDateString()
                       : "N/A"}
                   </Typography>
                 </Grid>
@@ -4391,7 +5050,7 @@ function ViewApplicants() {
 
                 {profileModal.userProfile?.jobSeeker?.certifications &&
                   profileModal.userProfile.jobSeeker.certifications.length >
-                    0 && (
+                  0 && (
                     <Grid item xs={12}>
                       <Typography variant="subtitle2" color="text.secondary">
                         Certifications
@@ -4619,8 +5278,8 @@ function ViewApplicants() {
                         {documentAvailability.resumeAvailable
                           ? documentInfo.resume?.fileName
                             ? `${documentInfo.resume.fileName} (${Math.round(
-                                documentInfo.resume.fileSize / 1024
-                              )} KB)`
+                              documentInfo.resume.fileSize / 1024
+                            )} KB)`
                             : "Available for download"
                           : "Not uploaded"}
                       </Typography>
@@ -4661,11 +5320,10 @@ function ViewApplicants() {
                       <Typography variant="body2" color="text.secondary">
                         {documentAvailability.coverLetterAvailable
                           ? documentInfo.coverLetter?.fileName
-                            ? `${
-                                documentInfo.coverLetter.fileName
-                              } (${Math.round(
-                                documentInfo.coverLetter.fileSize / 1024
-                              )} KB)`
+                            ? `${documentInfo.coverLetter.fileName
+                            } (${Math.round(
+                              documentInfo.coverLetter.fileSize / 1024
+                            )} KB)`
                             : "Available for download"
                           : "Not uploaded"}
                       </Typography>
@@ -4692,182 +5350,182 @@ function ViewApplicants() {
                 {/* Document Actions */}
                 {(documentAvailability.resumeAvailable ||
                   documentAvailability.coverLetterAvailable) && (
-                  <Grid item xs={12}>
-                    <Box
-                      sx={{
-                        mt: 2,
-                        p: 2,
-                        border: "1px solid",
-                        borderColor: "divider",
-                        borderRadius: 2,
-                        backgroundColor: "grey.50",
-                      }}
-                    >
-                      <Typography
-                        variant="subtitle2"
-                        sx={{ fontWeight: 600, mb: 2, color: "primary.main" }}
+                    <Grid item xs={12}>
+                      <Box
+                        sx={{
+                          mt: 2,
+                          p: 2,
+                          border: "1px solid",
+                          borderColor: "divider",
+                          borderRadius: 2,
+                          backgroundColor: "grey.50",
+                        }}
                       >
-                        Quick Actions
-                      </Typography>
-                      <Box sx={{ display: "flex", gap: 2, flexWrap: "wrap" }}>
-                        {documentAvailability.resumeAvailable && (
+                        <Typography
+                          variant="subtitle2"
+                          sx={{ fontWeight: 600, mb: 2, color: "primary.main" }}
+                        >
+                          Quick Actions
+                        </Typography>
+                        <Box sx={{ display: "flex", gap: 2, flexWrap: "wrap" }}>
+                          {documentAvailability.resumeAvailable && (
+                            <Button
+                              size="small"
+                              variant="contained"
+                              startIcon={<Description />}
+                              onClick={() => {
+                                const userId =
+                                  applicantsModal.selectedApplicant?.application
+                                    ?.userId ||
+                                  applicantsModal.selectedApplicant?.user?.id;
+                                if (userId)
+                                  openDocumentInNewTab(userId, "resume");
+                              }}
+                            >
+                              Open Resume
+                            </Button>
+                          )}
+                          {documentAvailability.coverLetterAvailable && (
+                            <Button
+                              size="small"
+                              variant="contained"
+                              startIcon={<Description />}
+                              onClick={() => {
+                                const userId =
+                                  applicantsModal.selectedApplicant?.application
+                                    ?.userId ||
+                                  applicantsModal.selectedApplicant?.user?.id;
+                                if (userId)
+                                  openDocumentInNewTab(userId, "coverLetter");
+                              }}
+                            >
+                              Open Cover Letter
+                            </Button>
+                          )}
                           <Button
                             size="small"
-                            variant="contained"
-                            startIcon={<Description />}
+                            variant="outlined"
+                            color="secondary"
+                            onClick={async () => {
+                              const userId =
+                                applicantsModal.selectedApplicant?.application
+                                  ?.userId ||
+                                applicantsModal.selectedApplicant?.user?.id;
+                              if (userId) {
+                                try {
+                                  console.log(
+                                    "🔗 Linking documents for user:",
+                                    userId
+                                  );
+                                  await userAPI.linkExistingDocuments(userId);
+                                  console.log("✅ Documents linked successfully");
+
+                                  // Refresh the applicant data
+                                  const updatedProfile =
+                                    await userAPI.getUserProfileById(userId);
+                                  setApplicantsModal((prev) => ({
+                                    ...prev,
+                                    selectedApplicant: {
+                                      ...prev.selectedApplicant,
+                                      profile: updatedProfile,
+                                      jobSeekerProfile: updatedProfile?.jobSeeker,
+                                    },
+                                  }));
+
+                                  alert(
+                                    "Documents linked successfully! Please try opening the documents now."
+                                  );
+                                } catch (error) {
+                                  console.error(
+                                    "❌ Failed to link documents:",
+                                    error
+                                  );
+                                  alert(
+                                    "Failed to link documents: " + error.message
+                                  );
+                                }
+                              }
+                            }}
+                          >
+                            Link Documents
+                          </Button>
+                          <Button
+                            size="small"
+                            variant="outlined"
                             onClick={() => {
                               const userId =
                                 applicantsModal.selectedApplicant?.application
                                   ?.userId ||
                                 applicantsModal.selectedApplicant?.user?.id;
-                              if (userId)
-                                openDocumentInNewTab(userId, "resume");
-                            }}
-                          >
-                            Open Resume
-                          </Button>
-                        )}
-                        {documentAvailability.coverLetterAvailable && (
-                          <Button
-                            size="small"
-                            variant="contained"
-                            startIcon={<Description />}
-                            onClick={() => {
-                              const userId =
-                                applicantsModal.selectedApplicant?.application
-                                  ?.userId ||
-                                applicantsModal.selectedApplicant?.user?.id;
-                              if (userId)
-                                openDocumentInNewTab(userId, "coverLetter");
-                            }}
-                          >
-                            Open Cover Letter
-                          </Button>
-                        )}
-                        <Button
-                          size="small"
-                          variant="outlined"
-                          color="secondary"
-                          onClick={async () => {
-                            const userId =
-                              applicantsModal.selectedApplicant?.application
-                                ?.userId ||
-                              applicantsModal.selectedApplicant?.user?.id;
-                            if (userId) {
-                              try {
+                              if (userId) {
                                 console.log(
-                                  "🔗 Linking documents for user:",
+                                  "🔍 Testing document access for user:",
                                   userId
                                 );
-                                await userAPI.linkExistingDocuments(userId);
-                                console.log("✅ Documents linked successfully");
-
-                                // Refresh the applicant data
-                                const updatedProfile =
-                                  await userAPI.getUserProfileById(userId);
-                                setApplicantsModal((prev) => ({
-                                  ...prev,
-                                  selectedApplicant: {
-                                    ...prev.selectedApplicant,
-                                    profile: updatedProfile,
-                                    jobSeekerProfile: updatedProfile?.jobSeeker,
-                                  },
-                                }));
-
-                                alert(
-                                  "Documents linked successfully! Please try opening the documents now."
+                                console.log(
+                                  "🔍 Profile data:",
+                                  applicantsModal.selectedApplicant?.profile
                                 );
-                              } catch (error) {
-                                console.error(
-                                  "❌ Failed to link documents:",
-                                  error
+                                console.log(
+                                  "🔍 JobSeeker data:",
+                                  applicantsModal.selectedApplicant?.profile
+                                    ?.jobSeeker
+                                );
+                                console.log(
+                                  "🔍 Document availability:",
+                                  documentAvailability
                                 );
                                 alert(
-                                  "Failed to link documents: " + error.message
+                                  `Testing documents for user: ${userId}\nCheck console for details.`
                                 );
                               }
-                            }
-                          }}
-                        >
-                          Link Documents
-                        </Button>
-                        <Button
-                          size="small"
-                          variant="outlined"
-                          onClick={() => {
-                            const userId =
-                              applicantsModal.selectedApplicant?.application
-                                ?.userId ||
-                              applicantsModal.selectedApplicant?.user?.id;
-                            if (userId) {
-                              console.log(
-                                "🔍 Testing document access for user:",
-                                userId
-                              );
-                              console.log(
-                                "🔍 Profile data:",
-                                applicantsModal.selectedApplicant?.profile
-                              );
-                              console.log(
-                                "🔍 JobSeeker data:",
-                                applicantsModal.selectedApplicant?.profile
-                                  ?.jobSeeker
-                              );
-                              console.log(
-                                "🔍 Document availability:",
-                                documentAvailability
-                              );
-                              alert(
-                                `Testing documents for user: ${userId}\nCheck console for details.`
-                              );
-                            }
-                          }}
-                        >
-                          Debug Documents
-                        </Button>
-                        <Button
-                          size="small"
-                          variant="outlined"
-                          color="warning"
-                          onClick={async () => {
-                            const userId =
-                              applicantsModal.selectedApplicant?.application
-                                ?.userId ||
-                              applicantsModal.selectedApplicant?.user?.id;
-                            if (userId) {
-                              try {
-                                console.log(
-                                  "🔍 Debugging file structure for user:",
-                                  userId
-                                );
-                                const fileStructure =
-                                  await userAPI.debugFileStructure(userId);
-                                console.log(
-                                  "📄 File structure debug info:",
-                                  fileStructure
-                                );
-                                alert(
-                                  `File structure debug info for user: ${userId}\nCheck console for details.`
-                                );
-                              } catch (error) {
-                                console.error(
-                                  "❌ Failed to debug file structure:",
-                                  error
-                                );
-                                alert(
-                                  "Failed to debug file structure: " +
+                            }}
+                          >
+                            Debug Documents
+                          </Button>
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            color="warning"
+                            onClick={async () => {
+                              const userId =
+                                applicantsModal.selectedApplicant?.application
+                                  ?.userId ||
+                                applicantsModal.selectedApplicant?.user?.id;
+                              if (userId) {
+                                try {
+                                  console.log(
+                                    "🔍 Debugging file structure for user:",
+                                    userId
+                                  );
+                                  const fileStructure =
+                                    await userAPI.debugFileStructure(userId);
+                                  console.log(
+                                    "📄 File structure debug info:",
+                                    fileStructure
+                                  );
+                                  alert(
+                                    `File structure debug info for user: ${userId}\nCheck console for details.`
+                                  );
+                                } catch (error) {
+                                  console.error(
+                                    "❌ Failed to debug file structure:",
+                                    error
+                                  );
+                                  alert(
+                                    "Failed to debug file structure: " +
                                     error.message
-                                );
+                                  );
+                                }
                               }
-                            }
-                          }}
-                        >
-                          Debug File Structure
-                        </Button>
+                            }}
+                          >
+                            Debug File Structure
+                          </Button>
+                        </Box>
                       </Box>
-                    </Box>
-                  </Grid>
-                )}
+                    </Grid>
+                  )}
               </Grid>
             </Box>
           ) : (
@@ -5068,9 +5726,10 @@ function ViewApplicants() {
       {/* Applicant Details Modal */}
       <Dialog
         open={applicantsModal.selectedApplicant !== null}
-        onClose={() =>
-          setApplicantsModal((prev) => ({ ...prev, selectedApplicant: null }))
-        }
+        onClose={() => {
+          setApplicantsModal((prev) => ({ ...prev, selectedApplicant: null }));
+          setActiveTab(0); // Reset to first tab when modal closes
+        }}
         maxWidth="lg"
         fullWidth
       >
@@ -5106,603 +5765,461 @@ function ViewApplicants() {
         </DialogTitle>
         <DialogContent sx={{ pt: 3 }}>
           {applicantsModal.selectedApplicant &&
-          applicantsModal.selectedApplicant.profile ? (
+            applicantsModal.selectedApplicant.profile ? (
             <Box>
-              <Grid container spacing={3}>
-                {/* Header Section */}
-                <Grid item xs={12}>
-                  <Box
-                    sx={{
-                      p: 3,
-                      bgcolor: "primary.light",
-                      borderRadius: 2,
-                      color: "white",
-                      mb: 3,
-                    }}
-                  >
-                    <Typography variant="h4" sx={{ fontWeight: 700, mb: 1 }}>
-                      {applicantsModal.selectedApplicant?.profile?.jobSeeker
-                        ?.firstName ||
-                        applicantsModal.selectedApplicant?.profile?.user
-                          ?.firstName}{" "}
-                      {applicantsModal.selectedApplicant?.profile?.jobSeeker
-                        ?.lastName ||
-                        applicantsModal.selectedApplicant?.profile?.user
-                          ?.lastName}
-                    </Typography>
-                    <Typography variant="h6" sx={{ opacity: 0.9 }}>
-                      {applicantsModal.selectedApplicant?.profile?.jobSeeker
-                        ?.email ||
-                        applicantsModal.selectedApplicant?.profile?.user?.email}
-                    </Typography>
-                    {(applicantsModal.selectedApplicant?.profile?.jobSeeker
-                      ?.profileCompletionPercent ||
-                      applicantsModal.selectedApplicant?.profile?.user
-                        ?.profileCompletionPercent) && (
-                      <Box sx={{ mt: 2 }}>
-                        <Typography variant="body2" sx={{ mb: 1 }}>
-                          Profile Completion:{" "}
-                          {Math.round(
-                            applicantsModal.selectedApplicant?.profile
-                              ?.jobSeeker?.profileCompletionPercent ||
-                              applicantsModal.selectedApplicant?.profile?.user
-                                ?.profileCompletionPercent ||
-                              0
-                          )}
-                          %
-                        </Typography>
-                        <LinearProgress
-                          variant="determinate"
-                          value={
-                            applicantsModal.selectedApplicant?.profile
-                              ?.jobSeeker?.profileCompletionPercent ||
-                            applicantsModal.selectedApplicant?.profile?.user
-                              ?.profileCompletionPercent ||
-                            0
-                          }
-                          sx={{ height: 8, borderRadius: 4 }}
-                        />
-                      </Box>
-                    )}
-                  </Box>
-                </Grid>
+              {/* Tabs */}
+              <Box sx={{ borderBottom: 1, borderColor: "divider", mb: 3 }}>
+                <Tabs
+                  value={activeTab}
+                  onChange={(e, newValue) => setActiveTab(newValue)}
+                  aria-label="applicant details tabs"
+                >
+                  <Tab label="Applicant Details" {...a11yProps(0)} />
+                  <Tab label="Matching Resumes" {...a11yProps(1)} />
+                  <Tab label="Applicants Resumes" {...a11yProps(2)} />
+                </Tabs>
+              </Box>
 
-                {/* Personal Information */}
-                <Grid item xs={12}>
-                  <Typography
-                    variant="h6"
-                    sx={{ fontWeight: 600, mb: 2, color: "primary.main" }}
-                  >
-                    Personal Information
-                  </Typography>
-                </Grid>
-
-                <Grid item xs={12} sm={6}>
-                  <Typography variant="subtitle2" color="text.secondary">
-                    Date of Birth
-                  </Typography>
-                  <Typography variant="body1" sx={{ mb: 2, fontWeight: 500 }}>
-                    {applicantsModal.selectedApplicant?.profile?.jobSeeker
-                      ?.dateOfBirth
-                      ? new Date(
-                          applicantsModal.selectedApplicant.profile.jobSeeker.dateOfBirth
-                        ).toLocaleDateString()
-                      : "N/A"}
-                  </Typography>
-                </Grid>
-
-                <Grid item xs={12} sm={6}>
-                  <Typography variant="subtitle2" color="text.secondary">
-                    Applied Date
-                  </Typography>
-                  <Typography variant="body1" sx={{ mb: 2, fontWeight: 500 }}>
-                    {applicantsModal.selectedApplicant?.application?.appliedDate
-                      ? new Date(
-                          applicantsModal.selectedApplicant.application.appliedDate
-                        ).toLocaleDateString()
-                      : "N/A"}
-                  </Typography>
-                </Grid>
-
-                {/* Contact Information */}
-                <Grid item xs={12}>
-                  <Typography
-                    variant="h6"
-                    sx={{ fontWeight: 600, mb: 2, color: "primary.main" }}
-                  >
-                    Contact Information
-                  </Typography>
-                </Grid>
-
-                <Grid item xs={12} sm={6}>
-                  <Typography variant="subtitle2" color="text.secondary">
-                    Email Address
-                  </Typography>
-                  <Typography variant="body1" sx={{ mb: 2, fontWeight: 500 }}>
-                    {applicantsModal.selectedApplicant?.profile?.jobSeeker
-                      ?.email ||
-                      applicantsModal.selectedApplicant?.profile?.user?.email ||
-                      "N/A"}
-                  </Typography>
-                </Grid>
-
-                <Grid item xs={12} sm={6}>
-                  <Typography variant="subtitle2" color="text.secondary">
-                    Phone Number
-                  </Typography>
-                  <Typography variant="body1" sx={{ mb: 2, fontWeight: 500 }}>
-                    {applicantsModal.selectedApplicant?.profile?.jobSeeker
-                      ?.phoneNumber ||
-                      applicantsModal.selectedApplicant?.profile?.user
-                        ?.phoneNumber ||
-                      "N/A"}
-                  </Typography>
-                </Grid>
-
-                <Grid item xs={12}>
-                  <Typography variant="subtitle2" color="text.secondary">
-                    Address
-                  </Typography>
-                  <Typography variant="body1" sx={{ mb: 2, fontWeight: 500 }}>
-                    {applicantsModal.selectedApplicant?.profile?.jobSeeker
-                      ?.address ||
-                      applicantsModal.selectedApplicant?.profile?.user
-                        ?.address ||
-                      "N/A"}
-                  </Typography>
-                </Grid>
-
-                {/* Social Links */}
-                <Grid item xs={12}>
-                  <Typography
-                    variant="h6"
-                    sx={{ fontWeight: 600, mb: 2, color: "primary.main" }}
-                  >
-                    Social Links
-                  </Typography>
-                </Grid>
-
-                <Grid item xs={12} sm={6}>
-                  <Typography variant="subtitle2" color="text.secondary">
-                    LinkedIn Profile
-                  </Typography>
-                  <Typography variant="body1" sx={{ mb: 2 }}>
-                    {applicantsModal.selectedApplicant?.profile?.jobSeeker
-                      ?.linkedInProfile ? (
-                      <a
-                        href={
-                          applicantsModal.selectedApplicant.profile.jobSeeker
-                            .linkedInProfile
-                        }
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        style={{
-                          color: "inherit",
-                          textDecoration: "underline",
-                        }}
-                      >
-                        View LinkedIn Profile
-                      </a>
-                    ) : (
-                      "Not provided"
-                    )}
-                  </Typography>
-                </Grid>
-
-                <Grid item xs={12} sm={6}>
-                  <Typography variant="subtitle2" color="text.secondary">
-                    Portfolio/GitHub
-                  </Typography>
-                  <Typography variant="body1" sx={{ mb: 2 }}>
-                    {applicantsModal.selectedApplicant?.profile?.jobSeeker
-                      ?.portfolioUrl ? (
-                      <a
-                        href={
-                          applicantsModal.selectedApplicant.profile.jobSeeker
-                            .portfolioUrl
-                        }
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        style={{
-                          color: "inherit",
-                          textDecoration: "underline",
-                        }}
-                      >
-                        View Portfolio
-                      </a>
-                    ) : (
-                      "Not provided"
-                    )}
-                  </Typography>
-                </Grid>
-
-                {/* Professional Information */}
-                <Grid item xs={12}>
-                  <Typography
-                    variant="h6"
-                    sx={{ fontWeight: 600, mb: 2, color: "primary.main" }}
-                  >
-                    Professional Information
-                  </Typography>
-                </Grid>
-
-                {applicantsModal.selectedApplicant?.profile?.jobSeeker
-                  ?.education && (
-                  <Grid item xs={12}>
-                    <Typography variant="subtitle2" color="text.secondary">
-                      Education
-                    </Typography>
-                    <Typography
-                      variant="body1"
-                      sx={{ mb: 2, whiteSpace: "pre-wrap" }}
-                    >
-                      {
-                        applicantsModal.selectedApplicant?.profile?.jobSeeker
-                          ?.education
-                      }
-                    </Typography>
-                  </Grid>
-                )}
-
-                {applicantsModal.selectedApplicant?.profile?.jobSeeker
-                  ?.workHistory && (
-                  <Grid item xs={12}>
-                    <Typography variant="subtitle2" color="text.secondary">
-                      Work History
-                    </Typography>
-                    <Typography
-                      variant="body1"
-                      sx={{ mb: 2, whiteSpace: "pre-wrap" }}
-                    >
-                      {
-                        applicantsModal.selectedApplicant?.profile?.jobSeeker
-                          ?.workHistory
-                      }
-                    </Typography>
-                  </Grid>
-                )}
-
-                {applicantsModal.selectedApplicant?.profile?.jobSeeker
-                  ?.skills &&
-                  applicantsModal.selectedApplicant?.profile?.jobSeeker?.skills
-                    .length > 0 && (
-                    <Grid item xs={12}>
-                      <Typography variant="subtitle2" color="text.secondary">
-                        Skills
-                      </Typography>
-                      <Box
-                        sx={{
-                          display: "flex",
-                          flexWrap: "wrap",
-                          gap: 1,
-                          mb: 2,
-                        }}
-                      >
-                        {applicantsModal.selectedApplicant?.profile?.jobSeeker?.skills.map(
-                          (skill, index) => (
-                            <Chip
-                              key={index}
-                              label={skill}
-                              size="small"
-                              color="primary"
-                              variant="outlined"
-                            />
-                          )
-                        )}
-                      </Box>
-                    </Grid>
-                  )}
-
-                {applicantsModal.selectedApplicant?.profile?.jobSeeker
-                  ?.certifications &&
-                  applicantsModal.selectedApplicant?.profile?.jobSeeker
-                    ?.certifications.length > 0 && (
-                    <Grid item xs={12}>
-                      <Typography variant="subtitle2" color="text.secondary">
-                        Certifications
-                      </Typography>
-                      <Box
-                        sx={{
-                          display: "flex",
-                          flexWrap: "wrap",
-                          gap: 1,
-                          mb: 2,
-                        }}
-                      >
-                        {applicantsModal.selectedApplicant?.profile?.jobSeeker?.certifications.map(
-                          (cert, index) => (
-                            <Chip
-                              key={index}
-                              label={cert}
-                              size="small"
-                              color="success"
-                              variant="outlined"
-                            />
-                          )
-                        )}
-                      </Box>
-                    </Grid>
-                  )}
-
-                {/* Job Preferences */}
-                <Grid item xs={12}>
-                  <Typography
-                    variant="h6"
-                    sx={{ fontWeight: 600, mb: 2, color: "primary.main" }}
-                  >
-                    Job Preferences
-                  </Typography>
-                </Grid>
-
-                <Grid item xs={12} sm={6}>
-                  <Typography variant="subtitle2" color="text.secondary">
-                    Preferred Job Type
-                  </Typography>
-                  <Typography variant="body1" sx={{ mb: 2 }}>
-                    {applicantsModal.selectedApplicant?.profile?.jobSeeker
-                      ?.preferredJobType || "N/A"}
-                  </Typography>
-                </Grid>
-
-                <Grid item xs={12} sm={6}>
-                  <Typography variant="subtitle2" color="text.secondary">
-                    Preferred Location
-                  </Typography>
-                  <Typography variant="body1" sx={{ mb: 2 }}>
-                    {applicantsModal.selectedApplicant?.profile?.jobSeeker
-                      ?.preferredLocation || "N/A"}
-                  </Typography>
-                </Grid>
-
-                <Grid item xs={12} sm={6}>
-                  <Typography variant="subtitle2" color="text.secondary">
-                    Expected Salary
-                  </Typography>
-                  <Typography variant="body1" sx={{ mb: 2 }}>
-                    {applicantsModal.selectedApplicant?.profile?.jobSeeker
-                      ?.expectedSalary
-                      ? `$${applicantsModal.selectedApplicant?.profile?.jobSeeker?.expectedSalary.toLocaleString()}`
-                      : "N/A"}
-                  </Typography>
-                </Grid>
-
-                <Grid item xs={12} sm={6}>
-                  <Typography variant="subtitle2" color="text.secondary">
-                    Availability
-                  </Typography>
-                  <Typography variant="body1" sx={{ mb: 2 }}>
-                    {applicantsModal.selectedApplicant?.profile?.jobSeeker
-                      ?.availability || "N/A"}
-                  </Typography>
-                </Grid>
-
-                <Grid item xs={12} sm={6}>
-                  <Typography variant="subtitle2" color="text.secondary">
-                    Willing to Relocate
-                  </Typography>
-                  <Typography variant="body1" sx={{ mb: 2 }}>
-                    {applicantsModal.selectedApplicant?.profile?.jobSeeker
-                      ?.willingToRelocate
-                      ? "Yes"
-                      : "No"}
-                  </Typography>
-                </Grid>
-
-                {/* Professional Summary */}
-                {applicantsModal.selectedApplicant?.profile?.jobSeeker
-                  ?.summary && (
-                  <Grid item xs={12}>
-                    <Typography variant="subtitle2" color="text.secondary">
-                      Professional Summary
-                    </Typography>
-                    <Typography
-                      variant="body1"
-                      sx={{ mb: 2, whiteSpace: "pre-wrap" }}
-                    >
-                      {
-                        applicantsModal.selectedApplicant?.profile?.jobSeeker
-                          ?.summary
-                      }
-                    </Typography>
-                  </Grid>
-                )}
-
-                {/* Documents Section */}
-                <Grid item xs={12}>
-                  <Typography
-                    variant="h6"
-                    sx={{ fontWeight: 600, mb: 2, color: "primary.main" }}
-                  >
-                    Documents
-                  </Typography>
-                </Grid>
-
-                <Grid item xs={12} sm={6}>
-                  <Box
-                    sx={{
-                      p: 2,
-                      border: "1px solid",
-                      borderColor: "divider",
-                      borderRadius: 2,
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 2,
-                    }}
-                  >
-                    <Description color="primary" />
-                    <Box sx={{ flex: 1 }}>
-                      <Typography variant="subtitle2">Resume</Typography>
-                      <Typography variant="body2" color="text.secondary">
-                        {documentAvailability.resumeAvailable
-                          ? documentInfo.resume?.fileName
-                            ? `${documentInfo.resume.fileName} (${Math.round(
-                                documentInfo.resume.fileSize / 1024
-                              )} KB)`
-                            : "Available for download"
-                          : "Not uploaded"}
-                      </Typography>
-                    </Box>
-                    {documentAvailability.resumeAvailable && (
-                      <Button
-                        size="small"
-                        variant="outlined"
-                        onClick={() => {
-                          const userId =
-                            applicantsModal.selectedApplicant?.application
-                              ?.userId ||
-                            applicantsModal.selectedApplicant?.user?.id;
-                          if (userId) handleDownloadResume(userId);
-                        }}
-                      >
-                        Download
-                      </Button>
-                    )}
-                  </Box>
-                </Grid>
-
-                <Grid item xs={12} sm={6}>
-                  <Box
-                    sx={{
-                      p: 2,
-                      border: "1px solid",
-                      borderColor: "divider",
-                      borderRadius: 2,
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 2,
-                    }}
-                  >
-                    <Description color="primary" />
-                    <Box sx={{ flex: 1 }}>
-                      <Typography variant="subtitle2">Cover Letter</Typography>
-                      <Typography variant="body2" color="text.secondary">
-                        {documentInfo.coverLetter?.exists
-                          ? `${documentInfo.coverLetter.fileName} (${Math.round(
-                              documentInfo.coverLetter.fileSize / 1024
-                            )} KB)`
-                          : "Not uploaded"}
-                      </Typography>
-                    </Box>
-                    {documentInfo.coverLetter?.exists && (
-                      <Button
-                        size="small"
-                        variant="outlined"
-                        onClick={() => {
-                          const userId =
-                            applicantsModal.selectedApplicant?.application
-                              ?.userId ||
-                            applicantsModal.selectedApplicant?.user?.id;
-                          if (userId) handleDownloadCoverLetter(userId);
-                        }}
-                      >
-                        Download
-                      </Button>
-                    )}
-                  </Box>
-                </Grid>
-
-                {/* Document Actions */}
-                {(documentInfo.resume?.exists ||
-                  documentInfo.coverLetter?.exists) && (
+              {/* Tab 0: Applicant Details */}
+              <TabPanel value={activeTab} index={0}>
+                <Grid container spacing={3}>
+                  {/* Header Section */}
                   <Grid item xs={12}>
                     <Box
                       sx={{
-                        mt: 2,
+                        p: 3,
+                        bgcolor: "primary.light",
+                        borderRadius: 2,
+                        color: "white",
+                        mb: 3,
+                      }}
+                    >
+                      <Typography variant="h4" sx={{ fontWeight: 700, mb: 1 }}>
+                        {applicantsModal.selectedApplicant?.profile?.jobSeeker
+                          ?.firstName ||
+                          applicantsModal.selectedApplicant?.profile?.user
+                            ?.firstName}{" "}
+                        {applicantsModal.selectedApplicant?.profile?.jobSeeker
+                          ?.lastName ||
+                          applicantsModal.selectedApplicant?.profile?.user
+                            ?.lastName}
+                      </Typography>
+                      <Typography variant="h6" sx={{ opacity: 0.9 }}>
+                        {applicantsModal.selectedApplicant?.profile?.jobSeeker
+                          ?.email ||
+                          applicantsModal.selectedApplicant?.profile?.user
+                            ?.email}
+                      </Typography>
+                      {(applicantsModal.selectedApplicant?.profile?.jobSeeker
+                        ?.profileCompletionPercent ||
+                        applicantsModal.selectedApplicant?.profile?.user
+                          ?.profileCompletionPercent) && (
+                          <Box sx={{ mt: 2 }}>
+                            <Typography variant="body2" sx={{ mb: 1 }}>
+                              Profile Completion:{" "}
+                              {Math.round(
+                                applicantsModal.selectedApplicant?.profile
+                                  ?.jobSeeker?.profileCompletionPercent ||
+                                applicantsModal.selectedApplicant?.profile?.user
+                                  ?.profileCompletionPercent ||
+                                0
+                              )}
+                              %
+                            </Typography>
+                            <LinearProgress
+                              variant="determinate"
+                              value={
+                                applicantsModal.selectedApplicant?.profile
+                                  ?.jobSeeker?.profileCompletionPercent ||
+                                applicantsModal.selectedApplicant?.profile?.user
+                                  ?.profileCompletionPercent ||
+                                0
+                              }
+                              sx={{ height: 8, borderRadius: 4 }}
+                            />
+                          </Box>
+                        )}
+                    </Box>
+                  </Grid>
+
+                  {/* Personal Information */}
+                  <Grid item xs={12}>
+                    <Typography
+                      variant="h6"
+                      sx={{ fontWeight: 600, mb: 2, color: "primary.main" }}
+                    >
+                      Personal Information
+                    </Typography>
+                  </Grid>
+
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="subtitle2" color="text.secondary">
+                      Date of Birth
+                    </Typography>
+                    <Typography variant="body1" sx={{ mb: 2, fontWeight: 500 }}>
+                      {applicantsModal.selectedApplicant?.profile?.jobSeeker
+                        ?.dateOfBirth
+                        ? new Date(
+                          applicantsModal.selectedApplicant.profile.jobSeeker.dateOfBirth
+                        ).toLocaleDateString()
+                        : "N/A"}
+                    </Typography>
+                  </Grid>
+
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="subtitle2" color="text.secondary">
+                      Applied Date
+                    </Typography>
+                    <Typography variant="body1" sx={{ mb: 2, fontWeight: 500 }}>
+                      {applicantsModal.selectedApplicant?.application
+                        ?.appliedDate
+                        ? new Date(
+                          applicantsModal.selectedApplicant.application.appliedDate
+                        ).toLocaleDateString()
+                        : "N/A"}
+                    </Typography>
+                  </Grid>
+
+                  {/* Contact Information */}
+                  <Grid item xs={12}>
+                    <Typography
+                      variant="h6"
+                      sx={{ fontWeight: 600, mb: 2, color: "primary.main" }}
+                    >
+                      Contact Information
+                    </Typography>
+                  </Grid>
+
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="subtitle2" color="text.secondary">
+                      Email Address
+                    </Typography>
+                    <Typography variant="body1" sx={{ mb: 2, fontWeight: 500 }}>
+                      {applicantsModal.selectedApplicant?.profile?.jobSeeker
+                        ?.email ||
+                        applicantsModal.selectedApplicant?.profile?.user
+                          ?.email ||
+                        "N/A"}
+                    </Typography>
+                  </Grid>
+
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="subtitle2" color="text.secondary">
+                      Phone Number
+                    </Typography>
+                    <Typography variant="body1" sx={{ mb: 2, fontWeight: 500 }}>
+                      {applicantsModal.selectedApplicant?.profile?.jobSeeker
+                        ?.phoneNumber ||
+                        applicantsModal.selectedApplicant?.profile?.user
+                          ?.phoneNumber ||
+                        "N/A"}
+                    </Typography>
+                  </Grid>
+
+                  <Grid item xs={12}>
+                    <Typography variant="subtitle2" color="text.secondary">
+                      Address
+                    </Typography>
+                    <Typography variant="body1" sx={{ mb: 2, fontWeight: 500 }}>
+                      {applicantsModal.selectedApplicant?.profile?.jobSeeker
+                        ?.address ||
+                        applicantsModal.selectedApplicant?.profile?.user
+                          ?.address ||
+                        "N/A"}
+                    </Typography>
+                  </Grid>
+
+                  {/* Social Links */}
+                  <Grid item xs={12}>
+                    <Typography
+                      variant="h6"
+                      sx={{ fontWeight: 600, mb: 2, color: "primary.main" }}
+                    >
+                      Social Links
+                    </Typography>
+                  </Grid>
+
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="subtitle2" color="text.secondary">
+                      LinkedIn Profile
+                    </Typography>
+                    <Typography variant="body1" sx={{ mb: 2 }}>
+                      {applicantsModal.selectedApplicant?.profile?.jobSeeker
+                        ?.linkedInProfile ? (
+                        <a
+                          href={
+                            applicantsModal.selectedApplicant.profile.jobSeeker
+                              .linkedInProfile
+                          }
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{
+                            color: "inherit",
+                            textDecoration: "underline",
+                          }}
+                        >
+                          View LinkedIn Profile
+                        </a>
+                      ) : (
+                        "Not provided"
+                      )}
+                    </Typography>
+                  </Grid>
+
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="subtitle2" color="text.secondary">
+                      Portfolio/GitHub
+                    </Typography>
+                    <Typography variant="body1" sx={{ mb: 2 }}>
+                      {applicantsModal.selectedApplicant?.profile?.jobSeeker
+                        ?.portfolioUrl ? (
+                        <a
+                          href={
+                            applicantsModal.selectedApplicant.profile.jobSeeker
+                              .portfolioUrl
+                          }
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{
+                            color: "inherit",
+                            textDecoration: "underline",
+                          }}
+                        >
+                          View Portfolio
+                        </a>
+                      ) : (
+                        "Not provided"
+                      )}
+                    </Typography>
+                  </Grid>
+
+                  {/* Professional Information */}
+                  <Grid item xs={12}>
+                    <Typography
+                      variant="h6"
+                      sx={{ fontWeight: 600, mb: 2, color: "primary.main" }}
+                    >
+                      Professional Information
+                    </Typography>
+                  </Grid>
+
+                  {applicantsModal.selectedApplicant?.profile?.jobSeeker
+                    ?.education && (
+                      <Grid item xs={12}>
+                        <Typography variant="subtitle2" color="text.secondary">
+                          Education
+                        </Typography>
+                        <Typography
+                          variant="body1"
+                          sx={{ mb: 2, whiteSpace: "pre-wrap" }}
+                        >
+                          {
+                            applicantsModal.selectedApplicant?.profile?.jobSeeker
+                              ?.education
+                          }
+                        </Typography>
+                      </Grid>
+                    )}
+
+                  {applicantsModal.selectedApplicant?.profile?.jobSeeker
+                    ?.workHistory && (
+                      <Grid item xs={12}>
+                        <Typography variant="subtitle2" color="text.secondary">
+                          Work History
+                        </Typography>
+                        <Typography
+                          variant="body1"
+                          sx={{ mb: 2, whiteSpace: "pre-wrap" }}
+                        >
+                          {
+                            applicantsModal.selectedApplicant?.profile?.jobSeeker
+                              ?.workHistory
+                          }
+                        </Typography>
+                      </Grid>
+                    )}
+
+                  {applicantsModal.selectedApplicant?.profile?.jobSeeker
+                    ?.skills &&
+                    applicantsModal.selectedApplicant?.profile?.jobSeeker
+                      ?.skills.length > 0 && (
+                      <Grid item xs={12}>
+                        <Typography variant="subtitle2" color="text.secondary">
+                          Skills
+                        </Typography>
+                        <Box
+                          sx={{
+                            display: "flex",
+                            flexWrap: "wrap",
+                            gap: 1,
+                            mb: 2,
+                          }}
+                        >
+                          {applicantsModal.selectedApplicant?.profile?.jobSeeker?.skills.map(
+                            (skill, index) => (
+                              <Chip
+                                key={index}
+                                label={skill}
+                                size="small"
+                                color="primary"
+                                variant="outlined"
+                              />
+                            )
+                          )}
+                        </Box>
+                      </Grid>
+                    )}
+
+                  {applicantsModal.selectedApplicant?.profile?.jobSeeker
+                    ?.certifications &&
+                    applicantsModal.selectedApplicant?.profile?.jobSeeker
+                      ?.certifications.length > 0 && (
+                      <Grid item xs={12}>
+                        <Typography variant="subtitle2" color="text.secondary">
+                          Certifications
+                        </Typography>
+                        <Box
+                          sx={{
+                            display: "flex",
+                            flexWrap: "wrap",
+                            gap: 1,
+                            mb: 2,
+                          }}
+                        >
+                          {applicantsModal.selectedApplicant?.profile?.jobSeeker?.certifications.map(
+                            (cert, index) => (
+                              <Chip
+                                key={index}
+                                label={cert}
+                                size="small"
+                                color="success"
+                                variant="outlined"
+                              />
+                            )
+                          )}
+                        </Box>
+                      </Grid>
+                    )}
+
+                  {/* Job Preferences */}
+                  <Grid item xs={12}>
+                    <Typography
+                      variant="h6"
+                      sx={{ fontWeight: 600, mb: 2, color: "primary.main" }}
+                    >
+                      Job Preferences
+                    </Typography>
+                  </Grid>
+
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="subtitle2" color="text.secondary">
+                      Preferred Job Type
+                    </Typography>
+                    <Typography variant="body1" sx={{ mb: 2 }}>
+                      {applicantsModal.selectedApplicant?.profile?.jobSeeker
+                        ?.preferredJobType || "N/A"}
+                    </Typography>
+                  </Grid>
+
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="subtitle2" color="text.secondary">
+                      Preferred Location
+                    </Typography>
+                    <Typography variant="body1" sx={{ mb: 2 }}>
+                      {applicantsModal.selectedApplicant?.profile?.jobSeeker
+                        ?.preferredLocation || "N/A"}
+                    </Typography>
+                  </Grid>
+
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="subtitle2" color="text.secondary">
+                      Expected Salary
+                    </Typography>
+                    <Typography variant="body1" sx={{ mb: 2 }}>
+                      {applicantsModal.selectedApplicant?.profile?.jobSeeker
+                        ?.expectedSalary
+                        ? `$${applicantsModal.selectedApplicant?.profile?.jobSeeker?.expectedSalary.toLocaleString()}`
+                        : "N/A"}
+                    </Typography>
+                  </Grid>
+
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="subtitle2" color="text.secondary">
+                      Availability
+                    </Typography>
+                    <Typography variant="body1" sx={{ mb: 2 }}>
+                      {applicantsModal.selectedApplicant?.profile?.jobSeeker
+                        ?.availability || "N/A"}
+                    </Typography>
+                  </Grid>
+
+                  <Grid item xs={12} sm={6}>
+                    <Typography variant="subtitle2" color="text.secondary">
+                      Willing to Relocate
+                    </Typography>
+                    <Typography variant="body1" sx={{ mb: 2 }}>
+                      {applicantsModal.selectedApplicant?.profile?.jobSeeker
+                        ?.willingToRelocate
+                        ? "Yes"
+                        : "No"}
+                    </Typography>
+                  </Grid>
+
+                  {/* Professional Summary */}
+                  {applicantsModal.selectedApplicant?.profile?.jobSeeker
+                    ?.summary && (
+                      <Grid item xs={12}>
+                        <Typography variant="subtitle2" color="text.secondary">
+                          Professional Summary
+                        </Typography>
+                        <Typography
+                          variant="body1"
+                          sx={{ mb: 2, whiteSpace: "pre-wrap" }}
+                        >
+                          {
+                            applicantsModal.selectedApplicant?.profile?.jobSeeker
+                              ?.summary
+                          }
+                        </Typography>
+                      </Grid>
+                    )}
+
+                  {/* Documents Section */}
+                  <Grid item xs={12}>
+                    <Typography
+                      variant="h6"
+                      sx={{ fontWeight: 600, mb: 2, color: "primary.main" }}
+                    >
+                      Documents
+                    </Typography>
+                  </Grid>
+
+                  <Grid item xs={12} sm={6}>
+                    <Box
+                      sx={{
                         p: 2,
                         border: "1px solid",
                         borderColor: "divider",
                         borderRadius: 2,
-                        backgroundColor: "grey.50",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 2,
                       }}
                     >
-                      <Typography
-                        variant="subtitle2"
-                        sx={{ fontWeight: 600, mb: 2, color: "primary.main" }}
-                      >
-                        Quick Actions
-                      </Typography>
-                      <Box sx={{ display: "flex", gap: 2, flexWrap: "wrap" }}>
-                        {documentInfo.resume?.exists && (
-                          <Button
-                            size="small"
-                            variant="contained"
-                            startIcon={<Description />}
-                            onClick={() => {
-                              const userId =
-                                applicantsModal.selectedApplicant?.application
-                                  ?.userId ||
-                                applicantsModal.selectedApplicant?.user?.id;
-                              if (userId)
-                                openDocumentInNewTab(userId, "resume");
-                            }}
-                          >
-                            Open Resume
-                          </Button>
-                        )}
-                        {documentInfo.coverLetter?.exists && (
-                          <Button
-                            size="small"
-                            variant="contained"
-                            startIcon={<Description />}
-                            onClick={() => {
-                              const userId =
-                                applicantsModal.selectedApplicant?.application
-                                  ?.userId ||
-                                applicantsModal.selectedApplicant?.user?.id;
-                              if (userId)
-                                openDocumentInNewTab(userId, "coverLetter");
-                            }}
-                          >
-                            Open Cover Letter
-                          </Button>
-                        )}
-                        <Button
-                          size="small"
-                          variant="outlined"
-                          color="secondary"
-                          onClick={async () => {
-                            const userId =
-                              applicantsModal.selectedApplicant?.application
-                                ?.userId ||
-                              applicantsModal.selectedApplicant?.user?.id;
-                            if (userId) {
-                              try {
-                                console.log(
-                                  "🔗 Linking documents for user:",
-                                  userId
-                                );
-                                await userAPI.linkExistingDocuments(userId);
-                                console.log("✅ Documents linked successfully");
-
-                                // Refresh the applicant data
-                                const updatedProfile =
-                                  await userAPI.getUserProfileById(userId);
-                                setApplicantsModal((prev) => ({
-                                  ...prev,
-                                  selectedApplicant: {
-                                    ...prev.selectedApplicant,
-                                    profile: updatedProfile,
-                                    jobSeekerProfile: updatedProfile?.jobSeeker,
-                                  },
-                                }));
-
-                                alert(
-                                  "Documents linked successfully! Please try opening the documents now."
-                                );
-                              } catch (error) {
-                                console.error(
-                                  "❌ Failed to link documents:",
-                                  error
-                                );
-                                alert(
-                                  "Failed to link documents: " + error.message
-                                );
-                              }
-                            }
-                          }}
-                        >
-                          Link Documents
-                        </Button>
+                      <Description color="primary" />
+                      <Box sx={{ flex: 1 }}>
+                        <Typography variant="subtitle2">Resume</Typography>
+                        <Typography variant="body2" color="text.secondary">
+                          {documentAvailability.resumeAvailable
+                            ? documentInfo.resume?.fileName
+                              ? `${documentInfo.resume.fileName} (${Math.round(
+                                documentInfo.resume.fileSize / 1024
+                              )} KB)`
+                              : "Available for download"
+                            : "Not uploaded"}
+                        </Typography>
+                      </Box>
+                      {documentAvailability.resumeAvailable && (
                         <Button
                           size="small"
                           variant="outlined"
@@ -5711,205 +6228,688 @@ function ViewApplicants() {
                               applicantsModal.selectedApplicant?.application
                                 ?.userId ||
                               applicantsModal.selectedApplicant?.user?.id;
-                            if (userId) {
-                              console.log(
-                                "🔍 Testing document access for user:",
-                                userId
-                              );
-                              console.log(
-                                "🔍 Profile data:",
-                                applicantsModal.selectedApplicant?.profile
-                              );
-                              console.log(
-                                "🔍 JobSeeker data:",
-                                applicantsModal.selectedApplicant?.profile
-                                  ?.jobSeeker
-                              );
-                              alert(
-                                `Testing documents for user: ${userId}\nCheck console for details.`
-                              );
-                            }
+                            if (userId) handleDownloadResume(userId);
                           }}
                         >
-                          Debug Documents
+                          Download
                         </Button>
+                      )}
+                    </Box>
+                  </Grid>
+
+                  <Grid item xs={12} sm={6}>
+                    <Box
+                      sx={{
+                        p: 2,
+                        border: "1px solid",
+                        borderColor: "divider",
+                        borderRadius: 2,
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 2,
+                      }}
+                    >
+                      <Description color="primary" />
+                      <Box sx={{ flex: 1 }}>
+                        <Typography variant="subtitle2">
+                          Cover Letter
+                        </Typography>
+                        <Typography variant="body2" color="text.secondary">
+                          {documentInfo.coverLetter?.exists
+                            ? `${documentInfo.coverLetter.fileName
+                            } (${Math.round(
+                              documentInfo.coverLetter.fileSize / 1024
+                            )} KB)`
+                            : "Not uploaded"}
+                        </Typography>
+                      </Box>
+                      {documentInfo.coverLetter?.exists && (
                         <Button
                           size="small"
                           variant="outlined"
-                          color="warning"
-                          onClick={async () => {
+                          onClick={() => {
                             const userId =
                               applicantsModal.selectedApplicant?.application
                                 ?.userId ||
                               applicantsModal.selectedApplicant?.user?.id;
-                            if (userId) {
-                              try {
-                                console.log(
-                                  "🔍 Debugging file structure for user:",
-                                  userId
-                                );
-                                const fileStructure =
-                                  await userAPI.debugFileStructure(userId);
-                                console.log(
-                                  "📄 File structure debug info:",
-                                  fileStructure
-                                );
-                                alert(
-                                  `File structure debug info for user: ${userId}\nCheck console for details.`
-                                );
-                              } catch (error) {
-                                console.error(
-                                  "❌ Failed to debug file structure:",
-                                  error
-                                );
-                                alert(
-                                  "Failed to debug file structure: " +
-                                    error.message
-                                );
-                              }
-                            }
+                            if (userId) handleDownloadCoverLetter(userId);
                           }}
                         >
-                          Debug File Structure
+                          Download
                         </Button>
-                      </Box>
+                      )}
                     </Box>
                   </Grid>
-                )}
 
-                {/* Document Content Display */}
-                {(documentContent.resume || documentContent.coverLetter) && (
-                  <Grid item xs={12}>
-                    <Box
-                      sx={{
-                        mt: 2,
-                        p: 3,
-                        border: "1px solid",
-                        borderColor: "primary.main",
-                        borderRadius: 2,
-                        backgroundColor: "background.paper",
-                      }}
-                    >
-                      <Typography
-                        variant="h6"
-                        sx={{ fontWeight: 600, mb: 2, color: "primary.main" }}
-                      >
-                        Document Content
-                      </Typography>
-
-                      {documentContent.loading ? (
+                  {/* Document Actions */}
+                  {(documentInfo.resume?.exists ||
+                    documentInfo.coverLetter?.exists) && (
+                      <Grid item xs={12}>
                         <Box
                           sx={{
-                            display: "flex",
-                            justifyContent: "center",
+                            mt: 2,
                             p: 2,
+                            border: "1px solid",
+                            borderColor: "divider",
+                            borderRadius: 2,
+                            backgroundColor: "grey.50",
                           }}
                         >
-                          <CircularProgress size={24} />
-                          <Typography variant="body2" sx={{ ml: 1 }}>
-                            Loading document...
+                          <Typography
+                            variant="subtitle2"
+                            sx={{ fontWeight: 600, mb: 2, color: "primary.main" }}
+                          >
+                            Quick Actions
                           </Typography>
+                          <Box sx={{ display: "flex", gap: 2, flexWrap: "wrap" }}>
+                            {documentInfo.resume?.exists && (
+                              <Button
+                                size="small"
+                                variant="contained"
+                                startIcon={<Description />}
+                                onClick={() => {
+                                  const userId =
+                                    applicantsModal.selectedApplicant?.application
+                                      ?.userId ||
+                                    applicantsModal.selectedApplicant?.user?.id;
+                                  if (userId)
+                                    openDocumentInNewTab(userId, "resume");
+                                }}
+                              >
+                                Open Resume
+                              </Button>
+                            )}
+                            {documentInfo.coverLetter?.exists && (
+                              <Button
+                                size="small"
+                                variant="contained"
+                                startIcon={<Description />}
+                                onClick={() => {
+                                  const userId =
+                                    applicantsModal.selectedApplicant?.application
+                                      ?.userId ||
+                                    applicantsModal.selectedApplicant?.user?.id;
+                                  if (userId)
+                                    openDocumentInNewTab(userId, "coverLetter");
+                                }}
+                              >
+                                Open Cover Letter
+                              </Button>
+                            )}
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              color="secondary"
+                              onClick={async () => {
+                                const userId =
+                                  applicantsModal.selectedApplicant?.application
+                                    ?.userId ||
+                                  applicantsModal.selectedApplicant?.user?.id;
+                                if (userId) {
+                                  try {
+                                    console.log(
+                                      "🔗 Linking documents for user:",
+                                      userId
+                                    );
+                                    await userAPI.linkExistingDocuments(userId);
+                                    console.log(
+                                      "✅ Documents linked successfully"
+                                    );
+
+                                    // Refresh the applicant data
+                                    const updatedProfile =
+                                      await userAPI.getUserProfileById(userId);
+                                    setApplicantsModal((prev) => ({
+                                      ...prev,
+                                      selectedApplicant: {
+                                        ...prev.selectedApplicant,
+                                        profile: updatedProfile,
+                                        jobSeekerProfile:
+                                          updatedProfile?.jobSeeker,
+                                      },
+                                    }));
+
+                                    alert(
+                                      "Documents linked successfully! Please try opening the documents now."
+                                    );
+                                  } catch (error) {
+                                    console.error(
+                                      "❌ Failed to link documents:",
+                                      error
+                                    );
+                                    alert(
+                                      "Failed to link documents: " + error.message
+                                    );
+                                  }
+                                }
+                              }}
+                            >
+                              Link Documents
+                            </Button>
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              onClick={() => {
+                                const userId =
+                                  applicantsModal.selectedApplicant?.application
+                                    ?.userId ||
+                                  applicantsModal.selectedApplicant?.user?.id;
+                                if (userId) {
+                                  console.log(
+                                    "🔍 Testing document access for user:",
+                                    userId
+                                  );
+                                  console.log(
+                                    "🔍 Profile data:",
+                                    applicantsModal.selectedApplicant?.profile
+                                  );
+                                  console.log(
+                                    "🔍 JobSeeker data:",
+                                    applicantsModal.selectedApplicant?.profile
+                                      ?.jobSeeker
+                                  );
+                                  alert(
+                                    `Testing documents for user: ${userId}\nCheck console for details.`
+                                  );
+                                }
+                              }}
+                            >
+                              Debug Documents
+                            </Button>
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              color="warning"
+                              onClick={async () => {
+                                const userId =
+                                  applicantsModal.selectedApplicant?.application
+                                    ?.userId ||
+                                  applicantsModal.selectedApplicant?.user?.id;
+                                if (userId) {
+                                  try {
+                                    console.log(
+                                      "🔍 Debugging file structure for user:",
+                                      userId
+                                    );
+                                    const fileStructure =
+                                      await userAPI.debugFileStructure(userId);
+                                    console.log(
+                                      "📄 File structure debug info:",
+                                      fileStructure
+                                    );
+                                    alert(
+                                      `File structure debug info for user: ${userId}\nCheck console for details.`
+                                    );
+                                  } catch (error) {
+                                    console.error(
+                                      "❌ Failed to debug file structure:",
+                                      error
+                                    );
+                                    alert(
+                                      "Failed to debug file structure: " +
+                                      error.message
+                                    );
+                                  }
+                                }
+                              }}
+                            >
+                              Debug File Structure
+                            </Button>
+                          </Box>
                         </Box>
-                      ) : documentContent.error ? (
-                        <Alert severity="error" sx={{ mb: 2 }}>
-                          {documentContent.error}
-                        </Alert>
-                      ) : (
-                        <Box>
-                          {documentContent.resume && (
-                            <Box sx={{ mb: 3 }}>
-                              <Typography
-                                variant="subtitle1"
-                                sx={{
-                                  fontWeight: 600,
-                                  mb: 1,
-                                  color: "primary.main",
-                                }}
-                              >
-                                Resume Content:
-                              </Typography>
-                              <Box
-                                sx={{
-                                  p: 2,
-                                  border: "1px solid",
-                                  borderColor: "divider",
-                                  borderRadius: 1,
-                                  backgroundColor: "grey.50",
-                                  maxHeight: "300px",
-                                  overflow: "auto",
-                                }}
-                              >
+                      </Grid>
+                    )}
+
+                  {/* Document Content Display */}
+                  {(documentContent.resume || documentContent.coverLetter) && (
+                    <Grid item xs={12}>
+                      <Box
+                        sx={{
+                          mt: 2,
+                          p: 3,
+                          border: "1px solid",
+                          borderColor: "primary.main",
+                          borderRadius: 2,
+                          backgroundColor: "background.paper",
+                        }}
+                      >
+                        <Typography
+                          variant="h6"
+                          sx={{ fontWeight: 600, mb: 2, color: "primary.main" }}
+                        >
+                          Document Content
+                        </Typography>
+
+                        {documentContent.loading ? (
+                          <Box
+                            sx={{
+                              display: "flex",
+                              justifyContent: "center",
+                              p: 2,
+                            }}
+                          >
+                            <CircularProgress size={24} />
+                            <Typography variant="body2" sx={{ ml: 1 }}>
+                              Loading document...
+                            </Typography>
+                          </Box>
+                        ) : documentContent.error ? (
+                          <Alert severity="error" sx={{ mb: 2 }}>
+                            {documentContent.error}
+                          </Alert>
+                        ) : (
+                          <Box>
+                            {documentContent.resume && (
+                              <Box sx={{ mb: 3 }}>
                                 <Typography
-                                  variant="body2"
+                                  variant="subtitle1"
                                   sx={{
-                                    whiteSpace: "pre-wrap",
-                                    fontFamily: "monospace",
+                                    fontWeight: 600,
+                                    mb: 1,
+                                    color: "primary.main",
                                   }}
                                 >
-                                  {documentContent.resume}
+                                  Resume Content:
                                 </Typography>
+                                <Box
+                                  sx={{
+                                    p: 2,
+                                    border: "1px solid",
+                                    borderColor: "divider",
+                                    borderRadius: 1,
+                                    backgroundColor: "grey.50",
+                                    maxHeight: "300px",
+                                    overflow: "auto",
+                                  }}
+                                >
+                                  <Typography
+                                    variant="body2"
+                                    sx={{
+                                      whiteSpace: "pre-wrap",
+                                      fontFamily: "monospace",
+                                    }}
+                                  >
+                                    {documentContent.resume}
+                                  </Typography>
+                                </Box>
                               </Box>
-                            </Box>
-                          )}
+                            )}
 
-                          {documentContent.coverLetter && (
+                            {documentContent.coverLetter && (
+                              <Box>
+                                <Typography
+                                  variant="subtitle1"
+                                  sx={{
+                                    fontWeight: 600,
+                                    mb: 1,
+                                    color: "primary.main",
+                                  }}
+                                >
+                                  Cover Letter Content:
+                                </Typography>
+                                <Box
+                                  sx={{
+                                    p: 2,
+                                    border: "1px solid",
+                                    borderColor: "divider",
+                                    borderRadius: 1,
+                                    backgroundColor: "grey.50",
+                                    maxHeight: "300px",
+                                    overflow: "auto",
+                                  }}
+                                >
+                                  <Typography
+                                    variant="body2"
+                                    sx={{
+                                      whiteSpace: "pre-wrap",
+                                      fontFamily: "monospace",
+                                    }}
+                                  >
+                                    {documentContent.coverLetter}
+                                  </Typography>
+                                </Box>
+                              </Box>
+                            )}
+                          </Box>
+                        )}
+
+                        <Box sx={{ mt: 2, display: "flex", gap: 1 }}>
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            onClick={() =>
+                              setDocumentContent({
+                                resume: null,
+                                coverLetter: null,
+                                loading: false,
+                                error: null,
+                              })
+                            }
+                          >
+                            Clear
+                          </Button>
+                        </Box>
+                      </Box>
+                    </Grid>
+                  )}
+                </Grid>
+              </TabPanel>
+
+              {/* Tab 1: Matching Resumes */}
+              <TabPanel value={activeTab} index={1}>
+                <Box>
+                  <Typography
+                    variant="h6"
+                    sx={{ fontWeight: 600, mb: 3, color: "primary.main" }}
+                  >
+                    All JobSeeker Profiles
+                  </Typography>
+                  {loadingJobSeekers ? (
+                    <Box
+                      sx={{ display: "flex", justifyContent: "center", p: 4 }}
+                    >
+                      <CircularProgress />
+                    </Box>
+                  ) : allJobSeekers.length === 0 ? (
+                    <Box sx={{ textAlign: "center", py: 4 }}>
+                      <People
+                        sx={{ fontSize: 48, color: "text.secondary", mb: 2 }}
+                      />
+                      <Typography
+                        variant="h6"
+                        color="text.secondary"
+                        sx={{ mb: 1 }}
+                      >
+                        No jobseeker profiles found
+                      </Typography>
+                      <Typography
+                        variant="body2"
+                        color="text.secondary"
+                        sx={{ mb: 3 }}
+                      >
+                        Click the button below to load all available jobseeker
+                        profiles.
+                      </Typography>
+                      <Button
+                        variant="contained"
+                        onClick={fetchAllJobSeekers}
+                        startIcon={<People />}
+                      >
+                        Load All JobSeekers
+                      </Button>
+                    </Box>
+                  ) : (
+                    <Stack spacing={2}>
+                      {allJobSeekers.map((jobSeeker, index) => (
+                        <Box
+                          key={jobSeeker.id || index}
+                          sx={{
+                            p: 3,
+                            border: "1px solid",
+                            borderColor: "divider",
+                            borderRadius: 2,
+                            backgroundColor: "background.paper",
+                          }}
+                        >
+                          <Box
+                            sx={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "flex-start",
+                              mb: 2,
+                            }}
+                          >
                             <Box>
                               <Typography
-                                variant="subtitle1"
-                                sx={{
-                                  fontWeight: 600,
-                                  mb: 1,
-                                  color: "primary.main",
-                                }}
+                                variant="h6"
+                                sx={{ fontWeight: 600, mb: 1 }}
                               >
-                                Cover Letter Content:
+                                {jobSeeker.firstName} {jobSeeker.lastName}
                               </Typography>
                               <Box
                                 sx={{
-                                  p: 2,
-                                  border: "1px solid",
-                                  borderColor: "divider",
-                                  borderRadius: 1,
-                                  backgroundColor: "grey.50",
-                                  maxHeight: "300px",
-                                  overflow: "auto",
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: 2,
+                                  mb: 1,
+                                  flexWrap: "wrap",
                                 }}
                               >
+                                <Chip
+                                  label={jobSeeker.email || "No email"}
+                                  color="primary"
+                                  size="small"
+                                  variant="outlined"
+                                />
                                 <Typography
                                   variant="body2"
-                                  sx={{
-                                    whiteSpace: "pre-wrap",
-                                    fontFamily: "monospace",
-                                  }}
+                                  sx={{ color: "text.secondary" }}
                                 >
-                                  {documentContent.coverLetter}
+                                  {jobSeeker.location ||
+                                    "Location not specified"}
                                 </Typography>
                               </Box>
+                              {jobSeeker.summary && (
+                                <Typography
+                                  variant="body2"
+                                  color="text.secondary"
+                                  sx={{
+                                    mt: 1,
+                                    display: "-webkit-box",
+                                    WebkitLineClamp: 2,
+                                    WebkitBoxOrient: "vertical",
+                                    overflow: "hidden",
+                                  }}
+                                >
+                                  {jobSeeker.summary}
+                                </Typography>
+                              )}
                             </Box>
-                          )}
+                            <Box
+                              sx={{
+                                display: "flex",
+                                flexDirection: "column",
+                                gap: 1,
+                                alignItems: "flex-end",
+                              }}
+                            >
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                startIcon={<Visibility />}
+                                onClick={() => {
+                                  // Handle viewing full profile
+                                  console.log(
+                                    "Viewing jobseeker profile:",
+                                    jobSeeker
+                                  );
+                                  // You can implement a modal to show full profile details here
+                                  alert(
+                                    `Viewing profile for ${jobSeeker.firstName} ${jobSeeker.lastName}`
+                                  );
+                                }}
+                              >
+                                View Profile
+                              </Button>
+                              <Button
+                                size="small"
+                                variant="contained"
+                                startIcon={<Description />}
+                                onClick={() => {
+                                  // Handle downloading resume
+                                  console.log(
+                                    "Downloading resume for:",
+                                    jobSeeker
+                                  );
+                                  // You can implement resume download functionality here
+                                  alert(
+                                    `Downloading resume for ${jobSeeker.firstName} ${jobSeeker.lastName}`
+                                  );
+                                }}
+                              >
+                                Download Resume
+                              </Button>
+                            </Box>
+                          </Box>
                         </Box>
-                      )}
+                      ))}
+                    </Stack>
+                  )}
+                </Box>
+              </TabPanel>
 
-                      <Box sx={{ mt: 2, display: "flex", gap: 1 }}>
-                        <Button
-                          size="small"
-                          variant="outlined"
-                          onClick={() =>
-                            setDocumentContent({
-                              resume: null,
-                              coverLetter: null,
-                              loading: false,
-                              error: null,
-                            })
-                          }
-                        >
-                          Clear
-                        </Button>
-                      </Box>
+              {/* Tab 2: Applicants Resumes */}
+              <TabPanel value={activeTab} index={2}>
+                <Box>
+                  <Typography
+                    variant="h6"
+                    sx={{ fontWeight: 600, mb: 3, color: "primary.main" }}
+                  >
+                    Applicants for Current Job
+                  </Typography>
+                  {expandedJob && jobApplications[expandedJob] ? (
+                    <Stack spacing={2}>
+                      {jobApplications[expandedJob].map(
+                        (application, index) => (
+                          <Box
+                            key={
+                              application.application?.id ||
+                              application.id ||
+                              index
+                            }
+                            sx={{
+                              p: 3,
+                              border: "1px solid",
+                              borderColor: "divider",
+                              borderRadius: 2,
+                              backgroundColor: "background.paper",
+                            }}
+                          >
+                            <Box
+                              sx={{
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "flex-start",
+                                mb: 2,
+                              }}
+                            >
+                              <Box>
+                                <Typography
+                                  variant="h6"
+                                  sx={{ fontWeight: 600, mb: 1 }}
+                                >
+                                  {application.applicantName || "Applicant"}
+                                </Typography>
+                                <Box
+                                  sx={{
+                                    display: "flex",
+                                    alignItems: "center",
+                                    gap: 2,
+                                    mb: 1,
+                                  }}
+                                >
+                                  <Chip
+                                    label={
+                                      application.application?.status ||
+                                      application.status ||
+                                      "RECEIVED"
+                                    }
+                                    color={getApplicationStatusColor(
+                                      application.application?.status ||
+                                      application.status
+                                    )}
+                                    size="small"
+                                  />
+                                  <Typography
+                                    variant="body2"
+                                    sx={{ color: "text.secondary" }}
+                                  >
+                                    {application.email || "email@example.com"}
+                                  </Typography>
+                                </Box>
+                                <Typography
+                                  variant="body2"
+                                  color="text.secondary"
+                                >
+                                  {application.location ||
+                                    "Location not specified"}
+                                </Typography>
+                              </Box>
+                              <Box
+                                sx={{
+                                  display: "flex",
+                                  flexDirection: "column",
+                                  gap: 1,
+                                  alignItems: "flex-end",
+                                }}
+                              >
+                                <Button
+                                  size="small"
+                                  variant="outlined"
+                                  startIcon={<Visibility />}
+                                  onClick={() =>
+                                    handleViewApplicantDetails(application)
+                                  }
+                                >
+                                  View Details
+                                </Button>
+                                <Button
+                                  size="small"
+                                  variant="outlined"
+                                  startIcon={<Visibility />}
+                                  onClick={() => {
+                                    const userId =
+                                      application.application?.userId ||
+                                      application.user?.id;
+                                    if (userId) {
+                                      openDocumentInNewTab(userId, "resume");
+                                    } else {
+                                      alert(
+                                        "No user ID found for this applicant"
+                                      );
+                                    }
+                                  }}
+                                >
+                                  Resume View
+                                </Button>
+                                <Button
+                                  size="small"
+                                  variant="contained"
+                                  startIcon={<Description />}
+                                  onClick={() => {
+                                    const userId =
+                                      application.application?.userId ||
+                                      application.user?.id;
+                                    if (userId) handleDownloadResume(userId);
+                                  }}
+                                >
+                                  Download Resume
+                                </Button>
+                              </Box>
+                            </Box>
+                          </Box>
+                        )
+                      )}
+                    </Stack>
+                  ) : (
+                    <Box sx={{ textAlign: "center", py: 4 }}>
+                      <People
+                        sx={{ fontSize: 48, color: "text.secondary", mb: 2 }}
+                      />
+                      <Typography
+                        variant="h6"
+                        color="text.secondary"
+                        sx={{ mb: 1 }}
+                      >
+                        No applicants loaded
+                      </Typography>
+                      <Typography variant="body2" color="text.secondary">
+                        Please load applicants for a job first to see them here.
+                      </Typography>
                     </Box>
-                  </Grid>
-                )}
-              </Grid>
+                  )}
+                </Box>
+              </TabPanel>
             </Box>
           ) : (
             <Box sx={{ textAlign: "center", p: 4 }}>
@@ -5921,12 +6921,13 @@ function ViewApplicants() {
         </DialogContent>
         <DialogActions>
           <Button
-            onClick={() =>
+            onClick={() => {
               setApplicantsModal((prev) => ({
                 ...prev,
                 selectedApplicant: null,
-              }))
-            }
+              }));
+              setActiveTab(0); // Reset to first tab when modal closes
+            }}
           >
             Close
           </Button>
@@ -6014,7 +7015,8 @@ function MyCompany() {
     companySize: "",
     website: "",
     description: "",
-    streetAddress: "",
+    address1: "",
+    address2: "",
     city: "",
     state: "",
     zipCode: "",
@@ -6023,6 +7025,7 @@ function MyCompany() {
     benefits: "",
     culture: "",
   });
+  const [errors, setErrors] = useState({});
 
   // Load employer profile data and stats
   useEffect(() => {
@@ -6043,8 +7046,12 @@ function MyCompany() {
             companySize: response.companySize || "",
             website: response.website || "",
             description: response.description || "",
-            streetAddress:
-              response.streetAddress || response.address?.street || "",
+            address1:
+              response.address1 ||
+              response.streetAddress ||
+              response.address?.street ||
+              "",
+            address2: response.address2 || "",
             city: response.city || response.address?.city || "",
             state: response.state || response.address?.state || "",
             zipCode: response.zipCode || response.address?.zipCode || "",
@@ -6058,13 +7065,34 @@ function MyCompany() {
         // Load stats
         try {
           const jobsResponse = await jobAPI.getEmployerJobs();
-          const activeJobs = jobsResponse.filter(
+
+          // Ensure jobsResponse is an array
+          let jobs = [];
+          if (Array.isArray(jobsResponse)) {
+            jobs = jobsResponse;
+          } else if (jobsResponse && Array.isArray(jobsResponse.data)) {
+            jobs = jobsResponse.data;
+          } else if (
+            jobsResponse &&
+            jobsResponse.content &&
+            Array.isArray(jobsResponse.content)
+          ) {
+            jobs = jobsResponse.content;
+          } else {
+            console.warn(
+              "Jobs response is not in expected format:",
+              jobsResponse
+            );
+            jobs = [];
+          }
+
+          const activeJobs = jobs.filter(
             (job) => job.status === "ACTIVE"
           ).length;
 
           // Get total applications by fetching applications for each job
           let totalApplications = 0;
-          for (const job of jobsResponse) {
+          for (const job of jobs) {
             try {
               const jobApplications =
                 await applicationAPI.getJobApplicationsWithUserDetails(job.id);
@@ -6113,7 +7141,8 @@ function MyCompany() {
         companySize: formData.companySize,
         website: formData.website,
         description: formData.description,
-        streetAddress: formData.streetAddress,
+        address1: formData.address1,
+        address2: formData.address2,
         city: formData.city,
         state: formData.state,
         zipCode: formData.zipCode,
@@ -6322,60 +7351,161 @@ function MyCompany() {
                   <Grid item xs={12} sm={6}>
                     <TextField
                       fullWidth
-                      label="Street Address"
-                      value={formData.streetAddress}
-                      onChange={(e) =>
+                      label="Address 1 *"
+                      value={formData.address1}
+                      onChange={(e) => {
+                        const value = e.target.value;
                         setFormData((prev) => ({
                           ...prev,
-                          streetAddress: e.target.value,
-                        }))
-                      }
+                          address1: value,
+                        }));
+
+                        // Clear error when user starts typing
+                        if (errors.address1) {
+                          setErrors((prev) => ({ ...prev, address1: "" }));
+                        }
+
+                        // Validate address
+                        const error = validateAddressField("address1", value);
+                        if (error) {
+                          setErrors((prev) => ({ ...prev, address1: error }));
+                        }
+                      }}
                       disabled={!editMode}
+                      required
+                      error={!!errors.address1}
+                      helperText={errors.address1 || ""}
                       sx={{ mb: 2 }}
                     />
                   </Grid>
                   <Grid item xs={12} sm={6}>
                     <TextField
                       fullWidth
-                      label="City"
-                      value={formData.city}
+                      label="Address 2 (Optional)"
+                      value={formData.address2}
                       onChange={(e) =>
                         setFormData((prev) => ({
                           ...prev,
-                          city: e.target.value,
+                          address2: e.target.value,
                         }))
                       }
                       disabled={!editMode}
+                      placeholder="Apartment, suite, unit, etc."
                       sx={{ mb: 2 }}
                     />
                   </Grid>
                   <Grid item xs={12} sm={6}>
-                    <TextField
-                      fullWidth
-                      label="State"
-                      value={formData.state}
-                      onChange={(e) =>
-                        setFormData((prev) => ({
-                          ...prev,
-                          state: e.target.value,
-                        }))
-                      }
-                      disabled={!editMode}
-                      sx={{ mb: 2 }}
-                    />
+                    <FormControl fullWidth required error={!!errors.city}>
+                      <InputLabel>City *</InputLabel>
+                      <Select
+                        value={formData.city}
+                        label="City *"
+                        onChange={(e) => {
+                          const value = e.target.value;
+                          setFormData((prev) => ({
+                            ...prev,
+                            city: value,
+                          }));
+
+                          // Clear error when user starts typing
+                          if (errors.city) {
+                            setErrors((prev) => ({ ...prev, city: "" }));
+                          }
+
+                          // Validate city
+                          const error = validateAddressField("city", value);
+                          if (error) {
+                            setErrors((prev) => ({ ...prev, city: error }));
+                          }
+                        }}
+                        disabled={!editMode || !formData.state}
+                      >
+                        {formData.state &&
+                          getCitiesForState(formData.state).map((city) => (
+                            <MenuItem key={city} value={city}>
+                              {city}
+                            </MenuItem>
+                          ))}
+                      </Select>
+                      {errors.city && (
+                        <FormHelperText error>{errors.city}</FormHelperText>
+                      )}
+                    </FormControl>
+                  </Grid>
+                  <Grid item xs={12} sm={6}>
+                    <FormControl fullWidth required error={!!errors.state}>
+                      <InputLabel>State *</InputLabel>
+                      <Select
+                        value={formData.state}
+                        label="State *"
+                        onChange={(e) => {
+                          const value = e.target.value;
+                          setFormData((prev) => ({
+                            ...prev,
+                            state: value,
+                            city: "", // Reset city when state changes
+                          }));
+
+                          // Clear error when user starts typing
+                          if (errors.state) {
+                            setErrors((prev) => ({ ...prev, state: "" }));
+                          }
+
+                          // Validate state
+                          const error = validateAddressField("state", value);
+                          if (error) {
+                            setErrors((prev) => ({ ...prev, state: error }));
+                          }
+                        }}
+                        disabled={!editMode}
+                      >
+                        {US_STATES.map((state) => (
+                          <MenuItem key={state.code} value={state.code}>
+                            {state.name}
+                          </MenuItem>
+                        ))}
+                      </Select>
+                      {errors.state && (
+                        <FormHelperText error>{errors.state}</FormHelperText>
+                      )}
+                    </FormControl>
                   </Grid>
                   <Grid item xs={12} sm={6}>
                     <TextField
                       fullWidth
-                      label="ZIP Code"
+                      label="ZIP Code *"
                       value={formData.zipCode}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        const formattedZip = formatZipCode(value);
                         setFormData((prev) => ({
                           ...prev,
-                          zipCode: e.target.value,
-                        }))
-                      }
+                          zipCode: formattedZip,
+                        }));
+
+                        // Clear error when user starts typing
+                        if (errors.zipCode) {
+                          setErrors((prev) => ({ ...prev, zipCode: "" }));
+                        }
+
+                        // Validate ZIP code
+                        const error = validateAddressField(
+                          "zipCode",
+                          formattedZip
+                        );
+                        if (error) {
+                          setErrors((prev) => ({ ...prev, zipCode: error }));
+                        }
+                      }}
                       disabled={!editMode}
+                      required
+                      error={!!errors.zipCode}
+                      helperText={errors.zipCode || "Enter 5-digit ZIP code"}
+                      placeholder="12345"
+                      inputProps={{
+                        maxLength: 10,
+                        pattern: "\\d{5}(-\\d{4})?",
+                      }}
                       sx={{ mb: 2 }}
                     />
                   </Grid>
@@ -6612,9 +7742,8 @@ function MyProfile() {
               setFormData({
                 fullName:
                   userResponse.fullName ||
-                  `${userResponse.firstName || ""} ${
-                    userResponse.lastName || ""
-                  }`.trim(),
+                  `${userResponse.firstName || ""} ${userResponse.lastName || ""
+                    }`.trim(),
                 email: userResponse.email || "",
                 phone: userResponse.phone || userResponse.phoneNumber || "",
                 jobPosition:
@@ -6660,7 +7789,8 @@ function MyProfile() {
         companySize: companyData?.companySize || "",
         website: companyData?.website || "",
         description: companyData?.description || "",
-        streetAddress: companyData?.streetAddress || "",
+        address1: companyData?.address1 || companyData?.streetAddress || "",
+        address2: companyData?.address2 || "",
         city: companyData?.city || "",
         state: companyData?.state || "",
         zipCode: companyData?.zipCode || "",

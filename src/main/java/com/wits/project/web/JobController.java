@@ -41,6 +41,7 @@ import com.wits.project.service.ApplicationService;
 import com.wits.project.service.ApplicationService.ApplicationWithDetails;
 import com.wits.project.web.dto.CandidatesResponseDTO;
 import com.wits.project.web.dto.JdIngestion;
+import com.wits.project.web.dto.JobPostingDTO;
 import com.wits.project.web.dto.JobPostingToResumeResultDTO;
 import com.wits.project.web.dto.PostingToResumeDTO;
 
@@ -263,7 +264,9 @@ public class JobController {
         var result = modelFeign.resumeToJobPosting(resume.getFileId(), currentUserId);
         var jobListDTO = result.getData();
 
-        List<JobPosting> jobPostings = new ArrayList<>();
+        List<JobPostingDTO> jobPostings = new ArrayList<>();
+
+        System.out.println("Result : " + result);
 
         jobListDTO.forEach(jobDTO -> {
             String jobId = jobDTO.getJob_id_external();
@@ -271,7 +274,23 @@ public class JobController {
             JobPosting posting = jobs.findById(jobId).orElse(null);
             System.out.println("Posting : " + posting);
             if (posting != null) {
-                jobPostings.add(posting);
+                JobPostingDTO dto = new JobPostingDTO();
+                dto.setJobId(posting.getId());
+                dto.setEmployerId(currentUserId);
+                dto.setTitle(posting.getTitle());
+                dto.setCompanyName(posting.getCompanyName());
+                dto.setDescription(posting.getDescription());
+                dto.setLocation(posting.getLocation());
+                dto.setJobType(posting.getJobType());
+                dto.setStatus(posting.getStatus());
+                dto.setMinSalary(posting.getMinSalary());
+                dto.setMaxSalary(posting.getMaxSalary());
+                dto.setRequiredSkills(posting.getRequiredSkills());
+                dto.setPreferredSkills(posting.getPreferredSkills());
+                dto.setPostedDate(posting.getPostedDate());
+                dto.setAnonymousPosting(posting.getAnonymousPosting());
+                dto.setMatch_pct(jobDTO.getMatch_pct());
+                jobPostings.add(dto);
             }
         });
 
@@ -310,21 +329,22 @@ public class JobController {
 
         PostingToResumeDTO res = modelFeign.getApplicants(ingestion);
         System.out.println(res);
+
+        System.out.println("========================");
         List<JobPostingToResumeResultDTO> matchedCandidates = res.getResults();
-        List<ApplicationWithDetails> appDetails = new ArrayList<>();
+        List<ApplicationWithDetails> appDetails = applicationService.getApplicationsWithDetails(jobPostingId);
 
         List<JobPostingToResumeResultDTO> matchedCandidatesRes = new ArrayList<>();
 
         matchedCandidates.forEach(cand -> {
             String userId = cand.getUser_id();
 
-            if (userId == null || userId.trim().isEmpty()) {
-                matchedCandidatesRes.add(cand);
-            } else {
+            // ✅ Always add candidate to matchedCandidatesRes
+            matchedCandidatesRes.add(cand);
+
+            if (userId != null && !userId.trim().isEmpty()) {
                 User user = userRepository.findById(userId).orElse(null);
-                if (user == null) {
-                    matchedCandidatesRes.add(cand);
-                } else {
+                if (user != null) {
                     for (JobApplication application : applications) {
                         if (application.getUserId().equals(userId)) {
                             ApplicationWithDetails details = new ApplicationWithDetails();
@@ -350,38 +370,13 @@ public class JobController {
                             details.setRequiredSkills(posting.getRequiredSkills());
                             details.setPostedDate(posting.getPostedDate());
                             details.setMatchPercentage(cand.getMatch_pct());
+
                             appDetails.add(details);
                             break;
                         }
                     }
                 }
             }
-
-            // ApplicationWithDetails details = new ApplicationWithDetails();
-            // details.setApplication(application);
-            // details.setApplicantName(null);
-            // details.setEmail(user.getEmail());
-            // details.setPhoneNumber(user.getPhoneNumber());
-            // details.setLocation(null);
-            // details.setEducation(user.getEducation());
-            // details.setSkills(user.getSkills());
-            // details.setCertifications(user.getCertifications());
-            // details.setVeteran(user.getVeteran());
-            // details.setSpouse(user.getSpouse());
-            // details.setProfileCompletionPercent(user.getProfileCompletionPercent());
-
-            // details.setJobTitle(posting.getTitle());
-            // details.setCompanyName(posting.getCompanyName());
-            // details.setLocation(posting.getLocation());
-            // details.setJobType(posting.getJobType());
-            // details.setJobDescription(posting.getDescription());
-            // details.setMinSalary(posting.getMinSalary());
-            // details.setMaxSalary(posting.getMaxSalary());
-            // details.setRequiredSkills(posting.getRequiredSkills());
-            // details.setPostedDate(posting.getPostedDate());
-
-            // appDetails.add(details);
-
         });
 
         CandidatesResponseDTO dto = CandidatesResponseDTO

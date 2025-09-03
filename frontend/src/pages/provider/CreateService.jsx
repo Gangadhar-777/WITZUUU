@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { providerAPI, documentAPI } from '../../api/apiService.js';
+import React, { useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { providerAPI, documentAPI } from "../../api/apiService.js";
 import {
   Box,
   Card,
@@ -18,8 +18,8 @@ import {
   Alert,
   Divider,
   InputAdornment,
-  FormHelperText
-} from '@mui/material';
+  FormHelperText,
+} from "@mui/material";
 import {
   Save as SaveIcon,
   CloudUpload as UploadIcon,
@@ -30,77 +30,73 @@ import {
   LocationOn as LocationIcon,
   AttachMoney as MoneyIcon,
   School as SchoolIcon,
-  CloudDone as PublishIcon
-} from '@mui/icons-material';
-import { styled } from '@mui/material/styles';
+  CloudDone as PublishIcon,
+} from "@mui/icons-material";
+import { styled } from "@mui/material/styles";
 
-const VisuallyHiddenInput = styled('input')({
-  clip: 'rect(0 0 0 0)',
-  clipPath: 'inset(50%)',
+const VisuallyHiddenInput = styled("input")({
+  clip: "rect(0 0 0 0)",
+  clipPath: "inset(50%)",
   height: 1,
-  overflow: 'hidden',
-  position: 'absolute',
+  overflow: "hidden",
+  position: "absolute",
   bottom: 0,
   left: 0,
-  whiteSpace: 'nowrap',
+  whiteSpace: "nowrap",
   width: 1,
 });
 
 const serviceCategories = [
-  'IT',
-  'Finance',
-  'Management',
-  'Technical',
-  'Healthcare',
-  'Education',
-  'Consulting',
-  'Marketing',
-  'Sales',
-  'Customer Service',
-  'Other'
+  "IT",
+  "Finance",
+  "Management",
+  "Technical",
+  "Healthcare",
+  "Education",
+  "Consulting",
+  "Marketing",
+  "Sales",
+  "Customer Service",
+  "Other",
 ];
 
-const serviceModes = [
-  'Online',
-  'Offline',
-  'Hybrid'
-];
+const serviceModes = ["Online", "Offline", "Hybrid"];
 
 const CreateService = () => {
   const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState({ type: '', text: '' });
+  const [message, setMessage] = useState({ type: "", text: "" });
   const [service, setService] = useState({
-    title: '',
-    category: '',
-    description: '',
-    duration: '',
-    mode: '',
-    location: '',
-    fees: '',
-    eligibility: '',
-    lastDateToApply: '',
-    bannerUrl: '',
+    title: "",
+    category: "",
+    description: "",
+    duration: "",
+    mode: "",
+    location: "",
+    fees: "",
+    eligibility: "",
+    lastDateToApply: "",
+    bannerUrl: "",
     tags: [],
-    prerequisites: '',
-    learningOutcomes: '',
-    instructorName: '',
-    contactEmail: '',
-    contactPhone: ''
+    prerequisites: "",
+    learningOutcomes: "",
+    instructorName: "",
+    contactEmail: "",
+    contactPhone: "",
   });
 
   const handleInputChange = (field, value) => {
-    setService(prev => ({
+    setService((prev) => ({
       ...prev,
-      [field]: value
+      [field]: value,
     }));
   };
 
   const handleTagsChange = (event) => {
     const value = event.target.value;
-    setService(prev => ({
+    setService((prev) => ({
       ...prev,
-      tags: typeof value === 'string' ? value.split(',') : value,
+      tags: typeof value === "string" ? value.split(",") : value,
     }));
   };
 
@@ -109,36 +105,43 @@ const CreateService = () => {
     if (!file) return;
 
     try {
-      const data = await documentAPI.uploadDocument(file, 'PROVIDER_SERVICE', 'Service Banner');
-      setService(prev => ({
+      const data = await documentAPI.uploadDocument(
+        file,
+        "PROVIDER_SERVICE",
+        "Service Banner"
+      );
+      setService((prev) => ({
         ...prev,
-        bannerUrl: data.documentId
+        bannerUrl: data.documentId,
       }));
-      setMessage({ type: 'success', text: 'Banner uploaded successfully!' });
+      setMessage({ type: "success", text: "Banner uploaded successfully!" });
     } catch (error) {
-      console.error('Error uploading file:', error);
-      setMessage({ type: 'error', text: 'Failed to upload banner.' });
+      console.error("Error uploading file:", error);
+      setMessage({ type: "error", text: "Failed to upload banner." });
     }
   };
 
   const handleSubmit = async (event) => {
     event.preventDefault();
     setSaving(true);
-    setMessage({ type: '', text: '' });
+    setMessage({ type: "", text: "" });
 
     try {
       const serviceData = {
         ...service,
         fees: service.fees ? parseFloat(service.fees) : null,
-        tags: service.tags.filter(tag => tag.trim() !== '')
+        tags: service.tags.filter((tag) => tag.trim() !== ""),
       };
-      
+
       await providerAPI.createService(serviceData);
-      setMessage({ type: 'success', text: 'Service created successfully!' });
-      setTimeout(() => navigate('/dashboard'), 2000);
+      setMessage({ type: "success", text: "Service created successfully!" });
+      setTimeout(() => navigate("/dashboard"), 2000);
     } catch (error) {
-      console.error('Error creating service:', error);
-      setMessage({ type: 'error', text: error.message || 'An error occurred while creating the service.' });
+      console.error("Error creating service:", error);
+      setMessage({
+        type: "error",
+        text: error.message || "An error occurred while creating the service.",
+      });
     } finally {
       setSaving(false);
     }
@@ -146,34 +149,40 @@ const CreateService = () => {
 
   const handlePublish = async () => {
     setSaving(true);
-    setMessage({ type: '', text: '' });
+    setMessage({ type: "", text: "" });
 
     try {
       // First create the service
       const serviceData = {
         ...service,
         fees: service.fees ? parseFloat(service.fees) : null,
-        tags: service.tags.filter(tag => tag.trim() !== '')
+        tags: service.tags.filter((tag) => tag.trim() !== ""),
       };
-      
+
       const data = await providerAPI.createService(serviceData);
-      
+
       // Then publish it
       await providerAPI.publishService(data.id);
-      
-      setMessage({ type: 'success', text: 'Service created and published successfully!' });
-      setTimeout(() => navigate('/dashboard'), 2000);
+
+      setMessage({
+        type: "success",
+        text: "Service created and published successfully!",
+      });
+      setTimeout(() => navigate("/dashboard"), 2000);
     } catch (error) {
-      console.error('Error creating and publishing service:', error);
-      setMessage({ type: 'error', text: error.message || 'An error occurred while creating the service.' });
+      console.error("Error creating and publishing service:", error);
+      setMessage({
+        type: "error",
+        text: error.message || "An error occurred while creating the service.",
+      });
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <Box sx={{ p: 3, maxWidth: 1200, mx: 'auto' }}>
-      <Typography variant="h4" gutterBottom sx={{ mb: 4, fontWeight: 'bold' }}>
+    <Box sx={{ p: 3, maxWidth: 1200, mx: "auto" }}>
+      <Typography variant="h4" gutterBottom sx={{ mb: 4, fontWeight: "bold" }}>
         Create New Service/Course
       </Typography>
 
@@ -187,7 +196,11 @@ const CreateService = () => {
         {/* Basic Information */}
         <Card sx={{ mb: 4 }}>
           <CardContent>
-            <Typography variant="h6" gutterBottom sx={{ display: 'flex', alignItems: 'center' }}>
+            <Typography
+              variant="h6"
+              gutterBottom
+              sx={{ display: "flex", alignItems: "center" }}
+            >
               <TitleIcon sx={{ mr: 1 }} />
               Service Information
             </Typography>
@@ -199,7 +212,7 @@ const CreateService = () => {
                   fullWidth
                   label="Service/Course Title"
                   value={service.title}
-                  onChange={(e) => handleInputChange('title', e.target.value)}
+                  onChange={(e) => handleInputChange("title", e.target.value)}
                   required
                   InputProps={{
                     startAdornment: (
@@ -216,7 +229,9 @@ const CreateService = () => {
                   <Select
                     value={service.category}
                     label="Category"
-                    onChange={(e) => handleInputChange('category', e.target.value)}
+                    onChange={(e) =>
+                      handleInputChange("category", e.target.value)
+                    }
                     InputProps={{
                       startAdornment: (
                         <InputAdornment position="start">
@@ -240,7 +255,9 @@ const CreateService = () => {
                   multiline
                   rows={6}
                   value={service.description}
-                  onChange={(e) => handleInputChange('description', e.target.value)}
+                  onChange={(e) =>
+                    handleInputChange("description", e.target.value)
+                  }
                   required
                   InputProps={{
                     startAdornment: (
@@ -259,7 +276,11 @@ const CreateService = () => {
         {/* Service Details */}
         <Card sx={{ mb: 4 }}>
           <CardContent>
-            <Typography variant="h6" gutterBottom sx={{ display: 'flex', alignItems: 'center' }}>
+            <Typography
+              variant="h6"
+              gutterBottom
+              sx={{ display: "flex", alignItems: "center" }}
+            >
               <ScheduleIcon sx={{ mr: 1 }} />
               Service Details
             </Typography>
@@ -272,7 +293,9 @@ const CreateService = () => {
                   label="Duration"
                   placeholder="e.g., 6 weeks, 3 months"
                   value={service.duration}
-                  onChange={(e) => handleInputChange('duration', e.target.value)}
+                  onChange={(e) =>
+                    handleInputChange("duration", e.target.value)
+                  }
                   required
                 />
               </Grid>
@@ -282,7 +305,7 @@ const CreateService = () => {
                   <Select
                     value={service.mode}
                     label="Mode"
-                    onChange={(e) => handleInputChange('mode', e.target.value)}
+                    onChange={(e) => handleInputChange("mode", e.target.value)}
                   >
                     {serviceModes.map((mode) => (
                       <MenuItem key={mode} value={mode}>
@@ -297,7 +320,9 @@ const CreateService = () => {
                   fullWidth
                   label="Location (if offline)"
                   value={service.location}
-                  onChange={(e) => handleInputChange('location', e.target.value)}
+                  onChange={(e) =>
+                    handleInputChange("location", e.target.value)
+                  }
                   InputProps={{
                     startAdornment: (
                       <InputAdornment position="start">
@@ -314,7 +339,7 @@ const CreateService = () => {
                   label="Fees (if applicable)"
                   type="number"
                   value={service.fees}
-                  onChange={(e) => handleInputChange('fees', e.target.value)}
+                  onChange={(e) => handleInputChange("fees", e.target.value)}
                   InputProps={{
                     startAdornment: (
                       <InputAdornment position="start">
@@ -331,7 +356,9 @@ const CreateService = () => {
                   label="Last Date to Apply"
                   type="date"
                   value={service.lastDateToApply}
-                  onChange={(e) => handleInputChange('lastDateToApply', e.target.value)}
+                  onChange={(e) =>
+                    handleInputChange("lastDateToApply", e.target.value)
+                  }
                   InputLabelProps={{
                     shrink: true,
                   }}
@@ -342,7 +369,9 @@ const CreateService = () => {
                   fullWidth
                   label="Instructor Name"
                   value={service.instructorName}
-                  onChange={(e) => handleInputChange('instructorName', e.target.value)}
+                  onChange={(e) =>
+                    handleInputChange("instructorName", e.target.value)
+                  }
                   InputProps={{
                     startAdornment: (
                       <InputAdornment position="start">
@@ -372,7 +401,9 @@ const CreateService = () => {
                   multiline
                   rows={3}
                   value={service.eligibility}
-                  onChange={(e) => handleInputChange('eligibility', e.target.value)}
+                  onChange={(e) =>
+                    handleInputChange("eligibility", e.target.value)
+                  }
                   helperText="Specify any prerequisites or requirements for applicants"
                 />
               </Grid>
@@ -383,7 +414,9 @@ const CreateService = () => {
                   multiline
                   rows={3}
                   value={service.prerequisites}
-                  onChange={(e) => handleInputChange('prerequisites', e.target.value)}
+                  onChange={(e) =>
+                    handleInputChange("prerequisites", e.target.value)
+                  }
                   helperText="Any specific skills or knowledge required"
                 />
               </Grid>
@@ -394,7 +427,9 @@ const CreateService = () => {
                   multiline
                   rows={3}
                   value={service.learningOutcomes}
-                  onChange={(e) => handleInputChange('learningOutcomes', e.target.value)}
+                  onChange={(e) =>
+                    handleInputChange("learningOutcomes", e.target.value)
+                  }
                   helperText="What participants will learn from this service/course"
                 />
               </Grid>
@@ -417,7 +452,9 @@ const CreateService = () => {
                   label="Contact Email"
                   type="email"
                   value={service.contactEmail}
-                  onChange={(e) => handleInputChange('contactEmail', e.target.value)}
+                  onChange={(e) =>
+                    handleInputChange("contactEmail", e.target.value)
+                  }
                   InputProps={{
                     startAdornment: (
                       <InputAdornment position="start">
@@ -432,7 +469,9 @@ const CreateService = () => {
                   fullWidth
                   label="Contact Phone"
                   value={service.contactPhone}
-                  onChange={(e) => handleInputChange('contactPhone', e.target.value)}
+                  onChange={(e) =>
+                    handleInputChange("contactPhone", e.target.value)
+                  }
                   InputProps={{
                     startAdornment: (
                       <InputAdornment position="start">
@@ -464,24 +503,35 @@ const CreateService = () => {
                     onChange={handleTagsChange}
                     label="Tags"
                     renderValue={(selected) => (
-                      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
+                      <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.5 }}>
                         {selected.map((value) => (
                           <Chip key={value} label={value} />
                         ))}
                       </Box>
                     )}
                   >
-                    {['Beginner', 'Advanced', 'Certification', 'Hands-on', 'Theory', 'Practical', 'Workshop', 'Seminar'].map((tag) => (
+                    {[
+                      "Beginner",
+                      "Advanced",
+                      "Certification",
+                      "Hands-on",
+                      "Theory",
+                      "Practical",
+                      "Workshop",
+                      "Seminar",
+                    ].map((tag) => (
                       <MenuItem key={tag} value={tag}>
                         {tag}
                       </MenuItem>
                     ))}
                   </Select>
-                  <FormHelperText>Add relevant tags to help applicants find your service</FormHelperText>
+                  <FormHelperText>
+                    Add relevant tags to help applicants find your service
+                  </FormHelperText>
                 </FormControl>
               </Grid>
               <Grid item xs={12} md={6}>
-                <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
                   <Button
                     component="label"
                     variant="outlined"
@@ -508,10 +558,10 @@ const CreateService = () => {
         </Card>
 
         {/* Action Buttons */}
-        <Box sx={{ display: 'flex', gap: 2, justifyContent: 'flex-end' }}>
+        <Box sx={{ display: "flex", gap: 2, justifyContent: "flex-end" }}>
           <Button
             variant="outlined"
-            onClick={() => navigate('/provider/services')}
+            onClick={() => navigate("/provider/services")}
             disabled={saving}
           >
             Cancel
@@ -522,7 +572,7 @@ const CreateService = () => {
             startIcon={<SaveIcon />}
             disabled={saving}
           >
-            {saving ? 'Saving...' : 'Save as Draft'}
+            {saving ? "Saving..." : "Save as Draft"}
           </Button>
           <Button
             variant="contained"
@@ -531,7 +581,7 @@ const CreateService = () => {
             onClick={handlePublish}
             disabled={saving}
           >
-            {saving ? 'Publishing...' : 'Publish'}
+            {saving ? "Publishing..." : "Publish"}
           </Button>
         </Box>
       </form>

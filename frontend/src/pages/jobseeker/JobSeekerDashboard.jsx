@@ -33,6 +33,11 @@ import {
   DialogActions,
   CircularProgress,
   LinearProgress,
+  FormControl,
+  InputLabel,
+  Select,
+  MenuItem,
+  FormHelperText,
 } from "@mui/material";
 import {
   Dashboard,
@@ -73,6 +78,13 @@ import {
   roleUtils,
   jobSeekerAPI,
 } from "../../api/apiService.js";
+import {
+  US_STATES,
+  getCitiesForState,
+  validateZipCode,
+  formatZipCode,
+} from "../../utils/usAddressData.js";
+import { validateAddressField } from "../../utils/addressValidation.js";
 import Services from "./Services.jsx";
 import {
   DashboardCard,
@@ -1076,7 +1088,11 @@ function MyProfile() {
     dateOfBirth: "",
     email: "",
     phoneNumber: "",
-    address: "",
+    address1: "",
+    address2: "",
+    city: "",
+    state: "",
+    zipCode: "",
     education: "",
     workHistory: "",
     skills: [],
@@ -1127,9 +1143,29 @@ function MyProfile() {
       ...prev,
       [name]: type === "checkbox" ? checked : value,
     }));
+
     // Clear error when user starts typing
     if (errors[name]) {
       setErrors((prev) => ({ ...prev, [name]: "" }));
+    }
+
+    // Validate address fields in real-time
+    if (["address1", "address2", "city", "state", "zipCode"].includes(name)) {
+      const error = validateAddressField(name, value);
+      if (error) {
+        setErrors((prev) => ({ ...prev, [name]: error }));
+      }
+    }
+
+    // Format ZIP code as user types
+    if (name === "zipCode") {
+      const formattedZip = formatZipCode(value);
+      if (formattedZip !== value) {
+        setForm((prev) => ({
+          ...prev,
+          zipCode: formattedZip,
+        }));
+      }
     }
   };
 
@@ -1237,7 +1273,10 @@ function MyProfile() {
     if (!form.email.trim()) newErrors.email = "Email is required";
     if (!form.phoneNumber.trim())
       newErrors.phoneNumber = "Phone number is required";
-    if (!form.address.trim()) newErrors.address = "Address is required";
+    if (!form.address1.trim()) newErrors.address1 = "Address 1 is required";
+    if (!form.city.trim()) newErrors.city = "City is required";
+    if (!form.state.trim()) newErrors.state = "State is required";
+    if (!form.zipCode.trim()) newErrors.zipCode = "ZIP Code is required";
     if (!form.education.trim()) newErrors.education = "Education is required";
     if (!form.workHistory.trim())
       newErrors.workHistory = "Work history is required";
@@ -1393,7 +1432,11 @@ function MyProfile() {
           dateOfBirth: response.dateOfBirth || "",
           email: response.email || "",
           phoneNumber: response.phoneNumber || "",
-          address: response.address || "",
+          address1: response.address1 || "",
+          address2: response.address2 || "",
+          city: response.city || "",
+          state: response.state || "",
+          zipCode: response.zipCode || "",
           education: response.education || "",
           workHistory: response.workHistory || "",
           skills: response.skills || [],
@@ -1729,18 +1772,97 @@ function MyProfile() {
                           }}
                         />
                       </Grid>
+                      {/* Address Fields */}
                       <Grid item xs={12}>
                         <TextField
                           fullWidth
-                          label="Address *"
-                          name="address"
-                          value={form.address}
+                          label="Address 1 *"
+                          name="address1"
+                          value={form.address1}
                           onChange={onChange}
-                          error={!!errors.address}
-                          helperText={errors.address}
-                          multiline
-                          rows={2}
-                          placeholder="Enter your full address..."
+                          error={!!errors.address1}
+                          helperText={errors.address1}
+                          placeholder="Enter your street address..."
+                          sx={{
+                            "& .MuiOutlinedInput-root": { borderRadius: 2 },
+                          }}
+                        />
+                      </Grid>
+                      <Grid item xs={12}>
+                        <TextField
+                          fullWidth
+                          label="Address 2 (Optional)"
+                          name="address2"
+                          value={form.address2}
+                          onChange={onChange}
+                          placeholder="Apartment, suite, unit, etc."
+                          sx={{
+                            "& .MuiOutlinedInput-root": { borderRadius: 2 },
+                          }}
+                        />
+                      </Grid>
+                      <Grid item xs={12} sm={6}>
+                        <FormControl fullWidth required>
+                          <InputLabel>State *</InputLabel>
+                          <Select
+                            name="state"
+                            value={form.state}
+                            onChange={onChange}
+                            error={!!errors.state}
+                            label="State *"
+                          >
+                            {US_STATES.map((state) => (
+                              <MenuItem key={state.code} value={state.code}>
+                                {state.name}
+                              </MenuItem>
+                            ))}
+                          </Select>
+                          {errors.state && (
+                            <FormHelperText error>
+                              {errors.state}
+                            </FormHelperText>
+                          )}
+                        </FormControl>
+                      </Grid>
+                      <Grid item xs={12} sm={6}>
+                        <FormControl fullWidth required>
+                          <InputLabel>City *</InputLabel>
+                          <Select
+                            name="city"
+                            value={form.city}
+                            onChange={onChange}
+                            error={!!errors.city}
+                            label="City *"
+                            disabled={!form.state}
+                          >
+                            {form.state &&
+                              getCitiesForState(form.state).map((city) => (
+                                <MenuItem key={city} value={city}>
+                                  {city}
+                                </MenuItem>
+                              ))}
+                          </Select>
+                          {errors.city && (
+                            <FormHelperText error>{errors.city}</FormHelperText>
+                          )}
+                        </FormControl>
+                      </Grid>
+                      <Grid item xs={12} sm={6}>
+                        <TextField
+                          fullWidth
+                          label="ZIP Code *"
+                          name="zipCode"
+                          value={form.zipCode}
+                          onChange={onChange}
+                          error={!!errors.zipCode}
+                          helperText={
+                            errors.zipCode || "Enter 5-digit ZIP code"
+                          }
+                          placeholder="12345"
+                          inputProps={{
+                            maxLength: 10,
+                            pattern: "\\d{5}(-\\d{4})?",
+                          }}
                           sx={{
                             "& .MuiOutlinedInput-root": { borderRadius: 2 },
                           }}
@@ -3844,7 +3966,7 @@ function JobSearch({ setInterviewModal, setJobDetailsModal }) {
                               startIcon={buttonProps.startIcon}
                               onClick={
                                 buttonProps.onClick ||
-                                (() => handleApply(job.id))
+                                (() => handleApply(job.jobId))
                               }
                               disabled={buttonProps.disabled}
                               title={buttonProps.tooltip}

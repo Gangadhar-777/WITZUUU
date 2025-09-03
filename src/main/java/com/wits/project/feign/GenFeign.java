@@ -15,7 +15,6 @@ import io.swagger.v3.oas.annotations.parameters.RequestBody;
 
 @FeignClient(name = "gen-feign", url = "http://localhost:8000")
 public interface GenFeign {
-
     @PostMapping(value = "/api/generative/jdUrl/")
     GenResponseDTO resumeGen(@RequestParam("urlPath") String urlPath,
             @RequestBody ResumeGenRequest request);

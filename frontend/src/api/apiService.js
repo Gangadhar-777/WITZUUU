@@ -356,8 +356,11 @@ export const applicationAPI = {
         "🔍 API Call: Getting applications for job posting ID:",
         jobPostingId
       );
+      // const response = await api.get(
+      //   `/applications/job/${jobPostingId}/enriched`
+      // );
       const response = await api.get(
-        `/applications/job/${jobPostingId}/enriched`
+        `/jobs/candidates/${jobPostingId}`
       );
       console.log("✅ API Response:", response.data);
       return response.data;
